@@ -61,5 +61,6 @@ ph_valhalla.tar.gz
 # Native apps consume assets/map-assets/offline-bundle.json + manifest.json;
 # exclude Web mirror & raw unpacked sprite/glyph duplicates to keep EAS uploads small
 public/map-assets/
+public/maplibre-gl-worker.js
 assets/map-assets/glyphs/
 assets/map-assets/sprites/

@@ -2,6 +2,7 @@ import {
   AttributionControl,
   Map as MapLibreMap,
   addProtocol,
+  setWorkerUrl,
   type GeoJSONSource as MapLibreGeoJSONSource,
   type MapMouseEvent,
 } from 'maplibre-gl';
@@ -35,10 +36,12 @@ import {
   type MapCanvasProps,
 } from './MapCanvas.types';
 
-// Inject MapLibre GL JS CSS once in browser environments.
+// Inject MapLibre GL JS CSS and configure the static Web Worker URL once in browser environments.
+// (Metro Web does not rewrite `new URL('./maplibre-gl-worker.mjs', import.meta.url)` inside node_modules.)
 if (typeof window !== 'undefined') {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('maplibre-gl/dist/maplibre-gl.css');
+  setWorkerUrl(`${window.location.origin}/maplibre-gl-worker.js`);
 }
 
 // Register the global `pmtiles://` protocol once per browser session.
