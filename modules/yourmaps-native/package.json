@@ -1,0 +1,10 @@
+{
+  "name": "yourmaps-native",
+  "version": "1.0.0",
+  "description": "Local Expo native module for offline Valhalla routing, streaming pack decompression, SHA-256 verification, and iOS backup exclusion.",
+  "main": "index.ts",
+  "license": "MIT",
+  "author": "YourMaps",
+  "homepage": "https://yourmaps.com.ph",
+  "private": true
+}
