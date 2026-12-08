@@ -157,11 +157,10 @@ jobs:
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
-            gh release create "${TAG}" "${ASSETS[@]}" --title "${TITLE}" --notes "${NOTES}"
+            gh release create "${TAG}" "${ASSETS[@]}" --title "${TITLE}" --notes "${NOTES}" --latest
           fi
 
       - name: Upload packs & manifest to Cloudflare R2 (optional)
-        if: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -170,6 +169,11 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
         run: |
+          if [[ -z "${AWS_ACCESS_KEY_ID}" || -z "${AWS_SECRET_ACCESS_KEY}" || -z "${R2_ENDPOINT}" || -z "${R2_BUCKET}" ]]; then
+            echo "Cloudflare R2 secrets not configured; skipping optional R2 mirror."
+            exit 0
+          fi
+
           VERSION="${{ steps.meta.outputs.version }}"
           R2_PREFIX="ph/${VERSION}"
           PUBLIC_BASE="${R2_PUBLIC_BASE_URL:-https://packs.yourmaps.com.ph}"
