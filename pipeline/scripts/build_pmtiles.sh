@@ -87,13 +87,24 @@ if [[ "${MODE}" == "planetiler" ]]; then
 
 elif [[ "${MODE}" == "extract" ]]; then
   if ! command -v pmtiles >/dev/null 2>&1; then
-    echo "[pmtiles] ERROR: go-pmtiles CLI (`pmtiles`) is required in extract mode." >&2
+    echo "[pmtiles] ERROR: go-pmtiles CLI ('pmtiles') is required in extract mode." >&2
     exit 1
   fi
 
-  # Default to 2 days ago UTC to guarantee daily planet build availability
+  # Probe recent Protomaps daily planet builds (2..7 days ago) so a single skipped daily build never fails CI
   if [[ -z "${PROTOMAPS_BUILD_DATE}" ]]; then
-    PROTOMAPS_BUILD_DATE="$(date -u -d '2 days ago' +%Y%m%d 2>/dev/null || date -u -v-2d +%Y%m%d)"
+    for DAYS_AGO in 2 3 4 5 6 7; do
+      CANDIDATE_DATE="$(date -u -d "${DAYS_AGO} days ago" +%Y%m%d 2>/dev/null || date -u -v-${DAYS_AGO}d +%Y%m%d)"
+      CANDIDATE_URL="https://build.protomaps.com/${CANDIDATE_DATE}.pmtiles"
+      if curl -fsI "${CANDIDATE_URL}" >/dev/null 2>&1; then
+        PROTOMAPS_BUILD_DATE="${CANDIDATE_DATE}"
+        break
+      fi
+    done
+  fi
+  if [[ -z "${PROTOMAPS_BUILD_DATE}" ]]; then
+    echo "[pmtiles] ERROR: Could not locate a recent build on build.protomaps.com." >&2
+    exit 1
   fi
   PLANET_URL="https://build.protomaps.com/${PROTOMAPS_BUILD_DATE}.pmtiles"
 

@@ -36,10 +36,14 @@ jobs:
         run: |
           # Reclaim ~15-20 GB on standard ubuntu-latest runners for OSM + Valhalla + PMTiles artifacts
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup || true
-          sudo fallocate -l 8G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          # ubuntu-latest already mounts /swapfile, so allocate an additional swapfile under a distinct path
+          SWAP_PATH="/swapfile-extra"
+          if [[ ! -f "${SWAP_PATH}" ]]; then
+            sudo fallocate -l 8G "${SWAP_PATH}" || sudo dd if=/dev/zero of="${SWAP_PATH}" bs=1M count=8192 status=none
+            sudo chmod 600 "${SWAP_PATH}"
+            sudo mkswap "${SWAP_PATH}"
+            sudo swapon "${SWAP_PATH}"
+          fi
           df -h
           free -h
 
@@ -63,8 +67,12 @@ jobs:
           python3 -m pip install -r pipeline/requirements.txt
 
       - name: Install go-pmtiles CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          PMTILES_VER="$(curl -s https://api.github.com/repos/protomaps/go-pmtiles/releases/latest | jq -r '.tag_name' | sed 's/^v//')"
+          PMTILES_VER="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/protomaps/go-pmtiles/releases/latest | jq -r '.tag_name // empty' | sed 's/^v//')"
+          PMTILES_VER="${PMTILES_VER:-1.28.2}"
+          echo "Installing go-pmtiles v${PMTILES_VER}..."
           curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VER}/go-pmtiles_${PMTILES_VER}_Linux_x86_64.tar.gz" -o /tmp/pmtiles.tar.gz
           sudo tar -xzf /tmp/pmtiles.tar.gz -C /usr/local/bin pmtiles
           pmtiles version
@@ -90,8 +98,8 @@ jobs:
             --input work/philippines-latest.osm.pbf \
             --output-dir output \
             --work-dir work/valhalla
-          # Free intermediate Valhalla build directory immediately
-          rm -rf work/valhalla
+          # Free intermediate Valhalla build directory immediately (Docker writes root-owned files)
+          sudo rm -rf work/valhalla
 
       - name: Set up Java & build Protomaps Planetiler JAR (planetiler mode only)
         if: ${{ inputs.pmtiles_mode == 'planetiler' }}
