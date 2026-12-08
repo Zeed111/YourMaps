@@ -87,69 +87,101 @@ function mapFontName(name: string, fontMap: Readonly<Record<string, string>>): s
   return fontMap['Noto Sans Regular'] ?? DEFAULT_FALLBACK_FONT;
 }
 
+const MAPLIBRE_EXPR_OPS = new Set([
+  'case',
+  'match',
+  'step',
+  'interpolate',
+  'coalesce',
+  'literal',
+  'let',
+  'var',
+  'get',
+  'has',
+  '==',
+  '!=',
+  '<',
+  '<=',
+  '>',
+  '>=',
+  'all',
+  'any',
+  '!',
+  'in',
+]);
+
+function normalizeFontArray(
+  fonts: readonly string[],
+  fontMap: Readonly<Record<string, string>>
+): string[] {
+  const mapped = normalizeProtomapsFontStack(
+    fonts.map((f) => mapFontName(f, fontMap)),
+    fontMap
+  );
+  // Deduplicate while preserving order (e.g. multiple non-Latin fallbacks mapped to NotoSansRegular)
+  return Array.from(new Set(mapped));
+}
+
 /**
- * Recursively walks a MapLibre layout expression or value and normalizes
- * any `text-font` arrays or font-name strings to space-free local fontstacks.
+ * Safely rewrites font names inside a MapLibre `text-font` layout property without
+ * touching expression operators (`case`, `match`, `get`, `==`, predicate strings, etc.).
+ * - Plain font array `["Noto Sans Regular"]` -> `["NotoSansRegular"]`
+ * - Expression `["case", ..., ["literal", ["Noto Sans Devanagari Regular v1"]], ...]`
+ *   -> rewrites ONLY `["literal", string[]]` leaves and recurses into child expressions.
  */
-function rewriteFontValue(
+function rewriteTextFontExpression(
   value: unknown,
   fontMap: Readonly<Record<string, string>>,
-  insideTextFont: boolean
+  isRoot: boolean
 ): unknown {
-  if (typeof value === 'string') {
-    return insideTextFont ? mapFontName(value, fontMap) : value;
+  if (!Array.isArray(value) || value.length === 0) {
+    return value;
   }
 
-  if (Array.isArray(value)) {
-    // Plain fontstack array (e.g. ["Noto Sans Regular"])
-    if (insideTextFont && value.length > 0 && value.every((item) => typeof item === 'string')) {
-      return normalizeProtomapsFontStack(
-        value.map((f) => mapFontName(f, fontMap)),
-        fontMap
-      );
-    }
-
-    // MapLibre `["literal", ["Noto Sans Regular"]]` expression inside text-font
-    if (
-      insideTextFont &&
-      value[0] === 'literal' &&
-      Array.isArray(value[1]) &&
-      value[1].every((item) => typeof item === 'string')
-    ) {
-      return [
-        'literal',
-        normalizeProtomapsFontStack(
-          value[1].map((f) => mapFontName(f, fontMap)),
-          fontMap
-        ),
-      ];
-    }
-
-    return value.map((item) => rewriteFontValue(item, fontMap, insideTextFont));
+  // Case 1: MapLibre `["literal", ["Font A", "Font B"]]` font-stack literal inside an expression
+  if (
+    value[0] === 'literal' &&
+    value.length === 2 &&
+    Array.isArray(value[1]) &&
+    value[1].length > 0 &&
+    value[1].every((item) => typeof item === 'string')
+  ) {
+    return ['literal', normalizeFontArray(value[1], fontMap)];
   }
 
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    const next: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(record)) {
-      next[key] = rewriteFontValue(val, fontMap, insideTextFont || key === 'text-font');
-    }
-    return next;
+  // Case 2: Plain top-level font-stack array (e.g. ["Noto Sans Regular"])
+  if (
+    isRoot &&
+    value.every((item) => typeof item === 'string') &&
+    !MAPLIBRE_EXPR_OPS.has(value[0])
+  ) {
+    return normalizeFontArray(value, fontMap);
   }
 
-  return value;
+  // Case 3: Expression node — preserve operator (index 0) and non-array arguments,
+  // and recurse into nested expression arrays so only `["literal", string[]]` nodes are rewritten.
+  return value.map((item, idx) =>
+    idx === 0 ? item : Array.isArray(item) ? rewriteTextFontExpression(item, fontMap, false) : item
+  );
 }
 
 function normalizeLayerFonts(
   layer: LayerSpecification,
   fontMap: Readonly<Record<string, string>>
 ): LayerSpecification {
-  if (!('layout' in layer) || !layer.layout) {
+  if (!('layout' in layer) || !layer.layout || !('text-font' in layer.layout)) {
+    return layer;
+  }
+  const layout = layer.layout as Record<string, unknown>;
+  if (layout['text-font'] == null) {
     return layer;
   }
   return {
     ...layer,
-    layout: rewriteFontValue(layer.layout, fontMap, false) as typeof layer.layout,
+    layout: {
+      ...layout,
+      'text-font': rewriteTextFontExpression(layout['text-font'], fontMap, true),
+    },
   } as LayerSpecification;
 }
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
 
 import type { MapAssetsPaths } from '@/services/map-assets/types';
 import { FONT_STACK_MAP } from '@/services/map-assets/types';
@@ -118,4 +119,44 @@ test('buildProtomapsStyle toggles 3D buildings fill-extrusion layer visibility a
   const layerOff = styleHidden.layers.find((l) => l.id === BUILDINGS_3D_LAYER_ID);
   assert.ok(layerOff);
   assert.equal(layerOff.layout?.visibility, 'none');
+});
+
+test('buildProtomapsStyle passes official MapLibre Style Spec validation (light & dark, native & web)', () => {
+  for (const theme of ['light', 'dark'] as const) {
+    for (const buildings3D of [false, true]) {
+      const nativeStyle = buildProtomapsStyle({
+        theme,
+        assets: MOCK_NATIVE_ASSETS,
+        pmtilesSource: '/data/user/0/ph.com.yourmaps/files/packs/ph_basemap.pmtiles',
+        platform: 'native',
+        buildings3D,
+      });
+      const nativeErrors = validateStyleMin(nativeStyle);
+      assert.deepEqual(
+        nativeErrors,
+        [],
+        `Native ${theme} (3D=${buildings3D}) style validation errors: ${JSON.stringify(nativeErrors)}`
+      );
+
+      const webStyle = buildProtomapsStyle({
+        theme,
+        assets: {
+          ...MOCK_NATIVE_ASSETS,
+          spritesDir: '/map-assets/sprites/v4',
+          spriteBaseUrl: (f) => `/map-assets/sprites/v4/${f}`,
+          glyphsTemplate: '/map-assets/glyphs/{fontstack}/{range}.pbf',
+        },
+        pmtilesSource: 'pmtiles://local-file/ph_basemap.pmtiles',
+        platform: 'web',
+        webOrigin: 'http://localhost:8081',
+        buildings3D,
+      });
+      const webErrors = validateStyleMin(webStyle);
+      assert.deepEqual(
+        webErrors,
+        [],
+        `Web ${theme} (3D=${buildings3D}) style validation errors: ${JSON.stringify(webErrors)}`
+      );
+    }
+  }
 });
