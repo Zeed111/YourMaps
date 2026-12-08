@@ -1,0 +1,217 @@
+name: Build Philippines Offline Packs
+
+on:
+  schedule:
+    # Run monthly on the 1st at 02:00 UTC (10:00 PHT)
+    - cron: '0 2 1 * *'
+  workflow_dispatch:
+    inputs:
+      pmtiles_mode:
+        description: 'PMTiles build mode (extract = Protomaps daily build via go-pmtiles, planetiler = build from Geofabrik PBF)'
+        required: false
+        default: 'extract'
+        type: choice
+        options:
+          - extract
+          - planetiler
+      protomaps_date:
+        description: 'Optional YYYYMMDD Protomaps daily build date (extract mode only; blank = 2 days ago UTC)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-packs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space & allocate 8 GB swap
+        run: |
+          # Reclaim ~15-20 GB on standard ubuntu-latest runners for OSM + Valhalla + PMTiles artifacts
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup || true
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          df -h
+          free -h
+
+      - name: Set pack version & release tag
+        id: meta
+        run: |
+          VERSION="$(date -u +%Y-%m-%d)"
+          TAG="ph-${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python 3.12 & install pipeline dependencies
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python packages & pigz
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pigz curl jq
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r pipeline/requirements.txt
+
+      - name: Install go-pmtiles CLI
+        run: |
+          PMTILES_VER="$(curl -s https://api.github.com/repos/protomaps/go-pmtiles/releases/latest | jq -r '.tag_name' | sed 's/^v//')"
+          curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VER}/go-pmtiles_${PMTILES_VER}_Linux_x86_64.tar.gz" -o /tmp/pmtiles.tar.gz
+          sudo tar -xzf /tmp/pmtiles.tar.gz -C /usr/local/bin pmtiles
+          pmtiles version
+
+      - name: Download Geofabrik philippines-latest.osm.pbf
+        run: |
+          mkdir -p work output
+          curl -fL --retry 3 --retry-delay 5 \
+            -o work/philippines-latest.osm.pbf \
+            https://download.geofabrik.de/asia/philippines-latest.osm.pbf
+          ls -lh work/philippines-latest.osm.pbf
+
+      - name: Build offline Search & Reverse Geocoding SQLite DB
+        run: |
+          python3 pipeline/scripts/build_search_db.py \
+            --input work/philippines-latest.osm.pbf \
+            --output output/ph_search.sqlite \
+            --gzip
+
+      - name: Build Valhalla routing tiles (valhalla_tiles.tar -> ph_valhalla.tar.gz)
+        run: |
+          bash pipeline/scripts/build_valhalla.sh \
+            --input work/philippines-latest.osm.pbf \
+            --output-dir output \
+            --work-dir work/valhalla
+          # Free intermediate Valhalla build directory immediately
+          rm -rf work/valhalla
+
+      - name: Set up Java & build Protomaps Planetiler JAR (planetiler mode only)
+        if: ${{ inputs.pmtiles_mode == 'planetiler' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Compile protomaps/basemaps Planetiler JAR (planetiler mode only)
+        if: ${{ inputs.pmtiles_mode == 'planetiler' }}
+        run: |
+          mkdir -p tools
+          git clone --depth 1 https://github.com/protomaps/basemaps.git work/protomaps-basemaps
+          (cd work/protomaps-basemaps/tiles && ./mvnw -B package -DskipTests)
+          cp work/protomaps-basemaps/tiles/target/protomaps-basemap-HEAD-with-deps.jar tools/protomaps-basemap.jar
+          rm -rf work/protomaps-basemaps
+
+      - name: Build Protomaps PMTiles (uncompressed)
+        env:
+          PROTOMAPS_BUILD_DATE: ${{ inputs.protomaps_date }}
+        run: |
+          MODE="${{ inputs.pmtiles_mode || 'extract' }}"
+          if [[ "${MODE}" == "planetiler" ]]; then
+            bash pipeline/scripts/build_pmtiles.sh \
+              --mode planetiler \
+              --input work/philippines-latest.osm.pbf \
+              --output-dir output \
+              --jar tools/protomaps-basemap.jar
+          else
+            bash pipeline/scripts/build_pmtiles.sh \
+              --mode extract \
+              --output-dir output
+          fi
+
+      - name: Generate GitHub Releases manifest.json
+        run: |
+          GH_BASE_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}"
+          python3 pipeline/scripts/generate_manifest.py \
+            --artifacts-dir output \
+            --base-url "${GH_BASE_URL}" \
+            --version "${{ steps.meta.outputs.version }}" \
+            --output output/manifest.json
+          cat output/manifest.json
+
+      - name: Publish offline packs to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          TITLE="Philippines Offline Packs (${{ steps.meta.outputs.version }})"
+          NOTES="Automated monthly offline map, routing, and search packs built from Geofabrik philippines-latest.osm.pbf.\n\n© OpenStreetMap contributors (ODbL) • Protomaps."
+
+          ASSETS=(
+            output/manifest.json
+            output/ph_basemap.pmtiles
+            output/ph_valhalla.tar.gz
+            output/ph_search.sqlite.gz
+          )
+          if [[ -f output/ph_overview_z0_z9.pmtiles ]]; then
+            ASSETS+=(output/ph_overview_z0_z9.pmtiles)
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${TAG}" "${ASSETS[@]}" --title "${TITLE}" --notes "${NOTES}"
+          fi
+
+      - name: Upload packs & manifest to Cloudflare R2 (optional)
+        if: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          R2_PREFIX="ph/${VERSION}"
+          PUBLIC_BASE="${R2_PUBLIC_BASE_URL:-https://packs.yourmaps.com.ph}"
+
+          # Regenerate manifest pointing at the R2 custom domain
+          python3 pipeline/scripts/generate_manifest.py \
+            --artifacts-dir output \
+            --base-url "${PUBLIC_BASE%/}/${R2_PREFIX}" \
+            --version "${VERSION}" \
+            --output output/manifest.r2.json
+
+          # Upload PMTiles UNCOMPRESSED with explicit application/octet-stream
+          aws s3 cp output/ph_basemap.pmtiles "s3://${R2_BUCKET}/${R2_PREFIX}/ph_basemap.pmtiles" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --content-type "application/octet-stream" \
+            --cache-control "public, max-age=2592000, immutable"
+
+          if [[ -f output/ph_overview_z0_z9.pmtiles ]]; then
+            aws s3 cp output/ph_overview_z0_z9.pmtiles "s3://${R2_BUCKET}/${R2_PREFIX}/ph_overview_z0_z9.pmtiles" \
+              --endpoint-url "${R2_ENDPOINT}" \
+              --content-type "application/octet-stream" \
+              --cache-control "public, max-age=2592000, immutable"
+          fi
+
+          # Upload gzipped routing & search packs
+          aws s3 cp output/ph_valhalla.tar.gz "s3://${R2_BUCKET}/${R2_PREFIX}/ph_valhalla.tar.gz" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --content-type "application/gzip" \
+            --cache-control "public, max-age=2592000, immutable"
+
+          aws s3 cp output/ph_search.sqlite.gz "s3://${R2_BUCKET}/${R2_PREFIX}/ph_search.sqlite.gz" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --content-type "application/gzip" \
+            --cache-control "public, max-age=2592000, immutable"
+
+          # Upload versioned + root latest manifest.json
+          aws s3 cp output/manifest.r2.json "s3://${R2_BUCKET}/${R2_PREFIX}/manifest.json" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --content-type "application/json" \
+            --cache-control "public, max-age=300"
+
+          aws s3 cp output/manifest.r2.json "s3://${R2_BUCKET}/manifest.json" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --content-type "application/json" \
+            --cache-control "public, max-age=300"

@@ -1,0 +1,41 @@
+{
+  "type": "FeatureCollection",
+  "name": "philippines",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Philippines",
+        "iso_a2": "PH",
+        "description": "Simplified archipelago envelope covering Batanes, Luzon, Mindoro, Palawan, Visayas, Mindanao, and Sulu/Tawi-Tawi while trimming empty deep ocean."
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [119.5, 21.2],
+            [122.6, 21.2],
+            [123.0, 18.8],
+            [122.9, 16.0],
+            [124.7, 14.3],
+            [126.0, 12.6],
+            [126.7, 9.8],
+            [126.8, 5.4],
+            [125.0, 4.9],
+            [122.4, 5.9],
+            [120.5, 4.6],
+            [118.8, 4.6],
+            [118.2, 6.2],
+            [116.7, 7.6],
+            [116.8, 9.8],
+            [118.6, 11.9],
+            [119.5, 13.6],
+            [119.3, 16.6],
+            [119.5, 19.2],
+            [119.5, 21.2]
+          ]
+        ]
+      }
+    }
+  ]
+}
