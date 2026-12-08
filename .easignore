@@ -1,0 +1,65 @@
+# EAS Build ignores files listed here INSTEAD of .gitignore,
+# so standard project ignores must be duplicated below.
+
+# Dependencies & caches
+node_modules/
+.expo/
+.git/
+dist/
+web-build/
+expo-env.d.ts
+*.tsbuildinfo
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# OS & editor files
+.DS_Store
+.vscode/
+
+# Secrets, certs & local env (EAS profiles inject EXPO_PUBLIC_* via eas.json / EAS Env)
+.env
+.env.*
+!.env.example
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+*.orig.*
+
+# Generated native & Gradle build caches (CNG regenerates /ios and /android on EAS)
+/ios
+/android
+.kotlin/
+.gradle/
+modules/*/android/build/
+
+# Non-native / CI / test / data-pipeline files not needed for mobile app builds
+.github/
+pipeline/
+tests/
+scripts/
+work/
+output/
+tools/
+README.md
+LICENSE
+
+# Large local map/routing downloads (never bundle into EAS upload tarball)
+*.osm.pbf
+*.pmtiles
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+valhalla_tiles.tar
+ph_valhalla.tar.gz
+
+# Native apps consume assets/map-assets/offline-bundle.json + manifest.json;
+# exclude Web mirror & raw unpacked sprite/glyph duplicates to keep EAS uploads small
+public/map-assets/
+assets/map-assets/glyphs/
+assets/map-assets/sprites/

@@ -32,7 +32,8 @@ yarn-error.*
 
 # local env files
 .env
-.env*.local
+.env.*
+!.env.example
 
 # typescript
 *.tsbuildinfo
@@ -45,7 +46,15 @@ example
 .gradle/
 modules/*/android/build/
 
-# offline data pipeline scratch directories
+# offline data pipeline scratch & large binary artifacts
 work/
 output/
 tools/
+*.osm.pbf
+*.pmtiles
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+valhalla_tiles.tar
+ph_valhalla.tar.gz
