@@ -605,11 +605,16 @@ class SearchDataHandler(osmium.SimpleHandler):
             return
 
         # Closed way / building / mall / hospital centroid
-        if len(w.nodes) >= 3 and w.nodes[0].ref == w.nodes[-1].ref:
+        # Note: osmium>=4.0 CWayNodeList does not support Python slicing (w.nodes[:-1]).
+        node_count = len(w.nodes)
+        if node_count >= 3 and w.is_closed():
             lat_sum = 0.0
             lon_sum = 0.0
             count = 0
-            for n in w.nodes[:-1]:
+            limit = node_count - 1
+            for idx, n in enumerate(w.nodes):
+                if idx >= limit:
+                    break
                 if n.location.valid():
                     lat_sum += n.location.lat
                     lon_sum += n.location.lon
