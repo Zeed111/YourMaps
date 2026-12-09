@@ -178,28 +178,35 @@ fi
 
 mkdir -p "${WSL_BUILD_DIR}"
 log "Syncing ${WIN_PROJECT_DIR} -> ${WSL_BUILD_DIR}..."
+# IMPORTANT: Leading `/` anchors exclusions to the project root so nested module
+# directories like `modules/yourmaps-native/android` are NEVER excluded.
 rsync -a --delete \
-  --exclude 'node_modules' \
-  --exclude '.git' \
-  --exclude '.expo' \
-  --exclude 'android' \
-  --exclude 'ios' \
-  --exclude 'dist' \
-  --exclude 'web-build' \
-  --exclude 'pipeline' \
-  --exclude 'tests' \
-  --exclude 'work' \
-  --exclude 'output' \
-  --exclude 'tools' \
-  --exclude 'public/map-assets' \
-  --exclude 'assets/map-assets/glyphs' \
-  --exclude 'assets/map-assets/sprites' \
+  --exclude '/node_modules' \
+  --exclude '/.git' \
+  --exclude '/.expo' \
+  --exclude '/android' \
+  --exclude '/ios' \
+  --exclude '/dist' \
+  --exclude '/web-build' \
+  --exclude '/pipeline' \
+  --exclude '/tests' \
+  --exclude '/work' \
+  --exclude '/output' \
+  --exclude '/tools' \
+  --exclude '/public/map-assets' \
+  --exclude '/assets/map-assets/glyphs' \
+  --exclude '/assets/map-assets/sprites' \
   --exclude 'modules/*/android/.gradle' \
   --exclude 'modules/*/android/build' \
   --exclude '*.osm.pbf' \
   --exclude '*.pmtiles' \
   --exclude '*.sqlite*' \
   "${WIN_PROJECT_DIR}/" "${WSL_BUILD_DIR}/"
+
+if [[ ! -f "${WSL_BUILD_DIR}/modules/yourmaps-native/android/build.gradle" ]]; then
+  echo "[yourmaps-wsl] ERROR: modules/yourmaps-native/android/build.gradle missing after sync!" >&2
+  exit 1
+fi
 
 cd "${WSL_BUILD_DIR}"
 
