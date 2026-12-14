@@ -57,7 +57,7 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "node --import ./tests/register-loader.mjs --test tests/search-and-pluscode.test.ts tests/routing-and-nav.test.ts tests/protomaps-style.test.ts",
+    "test": "node --import ./tests/register-loader.mjs --test tests/search-and-pluscode.test.ts tests/routing-and-nav.test.ts tests/protomaps-style.test.ts tests/location-stabilizer.test.ts",
     "prepare-assets": "node ./scripts/prepare-protomaps-assets.mjs"
   },
   "private": true
