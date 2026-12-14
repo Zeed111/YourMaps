@@ -3,11 +3,11 @@ import { useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { ScrollView } from 'react-native-gesture-handler';
 
 import type {
   ComputedRoute,
@@ -160,7 +160,10 @@ export function RoutePreviewSheet({
       {/* Travel Mode Selector */}
       <ScrollView
         horizontal
+        nestedScrollEnabled
+        directionalLockEnabled
         showsHorizontalScrollIndicator={false}
+        style={styles.modeScroll}
         contentContainerStyle={styles.modeRow}>
         {TRAVEL_MODES.map((m) => {
           const selected = routeOptions.mode === m.id;
@@ -459,9 +462,13 @@ const styles = StyleSheet.create({
   endpointDivider: {
     height: StyleSheet.hairlineWidth,
   },
+  modeScroll: {
+    flexGrow: 0,
+  },
   modeRow: {
     gap: 8,
     paddingVertical: 2,
+    paddingRight: 4,
   },
   modePill: {
     flexDirection: 'row',

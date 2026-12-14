@@ -4,7 +4,6 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  useColorScheme,
   useWindowDimensions,
   View,
   type NativeScrollEvent,
@@ -15,9 +14,7 @@ import {
 import {
   GestureDetector,
   ScrollView as RNGHScrollView,
-  useNativeGesture,
   usePanGesture,
-  useSimultaneousGestures,
 } from 'react-native-gesture-handler';
 import Animated, {
   type SharedValue,
@@ -28,7 +25,9 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
-import type { SheetDetent } from '@/types/map';
+import { getMapUiPalette } from '@/components/map-ui/formatters';
+import { useResolvedMapTheme } from '@/hooks/use-resolved-map-theme';
+import type { ResolvedMapTheme, SheetDetent } from '@/types/map';
 
 export const SHEET_SPRING_CONFIG = {
   damping: 28,
@@ -46,6 +45,7 @@ export interface SheetDetentHeights {
 }
 
 export interface MapBottomSheetProps {
+  theme?: ResolvedMapTheme;
   detent: SheetDetent;
   onDetentChange: (detent: SheetDetent) => void;
   /** Optional custom detent heights (defaults to 18% / 48% / 90% of viewport height) */
@@ -100,6 +100,7 @@ function computeNearestDetent(
 }
 
 export function MapBottomSheet({
+  theme,
   detent,
   onDetentChange,
   detentHeights,
@@ -113,8 +114,10 @@ export function MapBottomSheet({
 }: MapBottomSheetProps) {
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const fallbackTheme = useResolvedMapTheme();
+  const resolvedTheme = theme ?? fallbackTheme;
+  const isDark = resolvedTheme === 'dark';
+  const palette = getMapUiPalette(resolvedTheme);
 
   // Compute clamped pixel heights for each detent
   const fullHeight = Math.max(
@@ -188,11 +191,11 @@ export function MapBottomSheet({
     failOffsetX: [-24, 24],
     onActivate: () => {
       'worklet';
-      dragStartY.value = sheetY.value;
+      dragStartY.set(sheetY.get());
     },
     onUpdate: (event) => {
       'worklet';
-      const rawNext = dragStartY.value + event.translationY;
+      const rawNext = dragStartY.get() + event.translationY;
       // Subtle rubber-band resistance past full/peek bounds
       let clamped = rawNext;
       if (rawNext < fullY) {
@@ -208,7 +211,7 @@ export function MapBottomSheet({
     onDeactivate: (event) => {
       'worklet';
       const { detent: bestDetent, targetY } = computeNearestDetent(
-        sheetY.value,
+        sheetY.get(),
         event.canceled ? 0 : event.velocityY,
         fullY,
         midY,
@@ -224,26 +227,28 @@ export function MapBottomSheet({
 
   // Body pan gesture that coordinates with inner ScrollView (only drags sheet when scrolled to top or not at full)
   const bodyPanGesture = usePanGesture({
-    activeOffsetY: [-8, 8],
-    failOffsetX: [-24, 24],
+    activeOffsetY: [-14, 14],
+    failOffsetX: [-10, 10],
     onActivate: () => {
       'worklet';
-      dragStartY.value = sheetY.value;
-      isBodyDraggingSheet.value = sheetY.value > fullY + 2 || scrollOffsetY.value <= 0;
+      const currentY = sheetY.get();
+      dragStartY.set(currentY);
+      isBodyDraggingSheet.set(currentY > fullY + 2 || scrollOffsetY.get() <= 0);
     },
     onUpdate: (event) => {
       'worklet';
-      const pullingDownAtTop = scrollOffsetY.value <= 0 && event.translationY > 0;
-      const notFullyExpanded = dragStartY.value > fullY + 2;
-      if (!isBodyDraggingSheet.value && !pullingDownAtTop && !notFullyExpanded) {
+      const startY = dragStartY.get();
+      const pullingDownAtTop = scrollOffsetY.get() <= 0 && event.translationY > 0;
+      const notFullyExpanded = startY > fullY + 2;
+      if (!isBodyDraggingSheet.get() && !pullingDownAtTop && !notFullyExpanded) {
         return;
       }
       if (!notFullyExpanded && event.translationY < 0) {
         // Already at full detent and user is scrolling down through list
         return;
       }
-      isBodyDraggingSheet.value = true;
-      const rawNext = dragStartY.value + event.translationY;
+      isBodyDraggingSheet.set(true);
+      const rawNext = startY + event.translationY;
       const clamped = Math.max(fullY, Math.min(peekY + 24, rawNext));
       sheetY.set(clamped);
       if (externalVisibleHeight) {
@@ -252,10 +257,10 @@ export function MapBottomSheet({
     },
     onDeactivate: (event) => {
       'worklet';
-      if (isBodyDraggingSheet.value) {
-        isBodyDraggingSheet.value = false;
+      if (isBodyDraggingSheet.get()) {
+        isBodyDraggingSheet.set(false);
         const { detent: bestDetent, targetY } = computeNearestDetent(
-          sheetY.value,
+          sheetY.get(),
           event.canceled ? 0 : event.velocityY,
           fullY,
           midY,
@@ -270,12 +275,12 @@ export function MapBottomSheet({
     },
   });
 
-  const nativeScrollGesture = useNativeGesture();
-  const bodyGesture = useSimultaneousGestures(bodyPanGesture, nativeScrollGesture);
-
-  const animatedSheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: sheetY.value }],
-  }));
+  const animatedSheetStyle = useAnimatedStyle(() => {
+    'worklet';
+    return {
+      transform: [{ translateY: sheetY.get() }],
+    };
+  });
 
   const handleScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -284,8 +289,8 @@ export function MapBottomSheet({
     [scrollOffsetY]
   );
 
-  const surfaceBg = isDark ? '#181A1F' : '#FFFFFF';
-  const borderColor = isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.08)';
+  const surfaceBg = palette.surface;
+  const borderColor = palette.border;
   const pillColor = isDark ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.22)';
 
   return (
@@ -319,8 +324,11 @@ export function MapBottomSheet({
 
         {children ? (
           scrollable ? (
-            <GestureDetector gesture={bodyGesture}>
+            <GestureDetector gesture={bodyPanGesture}>
               <RNGHScrollView
+                simultaneousWith={bodyPanGesture}
+                nestedScrollEnabled
+                directionalLockEnabled
                 style={styles.scrollView}
                 contentContainerStyle={[
                   styles.scrollContent,

@@ -58,9 +58,11 @@ export function MapControlsOverlay({
 
   // Rides smoothly above the bottom sheet up to Mid detent and fades out cleanly toward Full
   const animatedControlsStyle = useAnimatedStyle(() => {
-    const clampedLift = Math.min(sheetVisibleHeight.value, midThreshold);
+    'worklet';
+    const visibleHeight = sheetVisibleHeight.get();
+    const clampedLift = Math.min(visibleHeight, midThreshold);
     const opacity = interpolate(
-      sheetVisibleHeight.value,
+      visibleHeight,
       [midThreshold, fadeEnd],
       [1, 0],
       Extrapolation.CLAMP
