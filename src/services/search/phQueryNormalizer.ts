@@ -42,6 +42,14 @@ const PH_ABBREVIATION_MAP: Record<string, string> = {
   palengke: 'public market',
   botika: 'pharmacy',
   gasolinahan: 'gas',
+  mt: 'mount',
+  mtn: 'mountain',
+  bundok: 'mount',
+  bulkan: 'volcano',
+  talon: 'falls',
+  lawa: 'lake',
+  isla: 'island',
+  dagat: 'beach',
 };
 
 const COORD_REGEX = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;

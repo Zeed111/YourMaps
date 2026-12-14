@@ -93,6 +93,14 @@ PH_TOKEN_ALIASES: Dict[str, List[str]] = {
     "public market": ["Palengke"],
     "church": ["Simbahan"],
     "school": ["Paaralan"],
+    "mount": ["Mt", "Mt.", "Bundok"],
+    "mountain": ["Mt", "Mt.", "Bundok"],
+    "volcano": ["Bulkan", "Mount", "Mt"],
+    "falls": ["Waterfall", "Talon"],
+    "waterfall": ["Falls", "Talon"],
+    "lake": ["Lawa"],
+    "beach": ["Dagat"],
+    "island": ["Isla"],
 }
 
 PH_BRAND_ALIASES: Dict[str, List[str]] = {
@@ -179,12 +187,55 @@ TOURISM_TO_CATEGORY: Dict[str, str] = {
     "guest_house": "lodging",
     "resort": "lodging",
     "apartment": "lodging",
+    "chalet": "lodging",
+    "camp_site": "lodging",
+    "caravan_site": "lodging",
+    "alpine_hut": "lodging",
+    "wilderness_hut": "lodging",
     "attraction": "landmark",
     "museum": "landmark",
     "viewpoint": "landmark",
+    "picnic_site": "landmark",
     "theme_park": "landmark",
     "zoo": "landmark",
     "monument": "landmark",
+    "information": "landmark",
+}
+
+NATURAL_IMPORTANCE: Dict[str, int] = {
+    "volcano": 86,
+    "peak": 78,
+    "mountain_range": 82,
+    "ridge": 68,
+    "saddle": 64,
+    "hill": 60,
+    "cliff": 58,
+    "valley": 62,
+    "cave_entrance": 66,
+    "beach": 70,
+    "bay": 66,
+    "cape": 62,
+    "peninsula": 64,
+    "spring": 62,
+    "hot_spring": 68,
+    "geyser": 64,
+    "water": 64,
+    "wetland": 56,
+    "archipelago": 72,
+}
+
+HISTORIC_LANDMARKS = {
+    "monument",
+    "memorial",
+    "castle",
+    "fort",
+    "ruins",
+    "archaeological_site",
+    "heritage",
+    "landmark",
+    "church",
+    "lighthouse",
+    "battlefield",
 }
 
 HIGHWAY_IMPORTANCE: Dict[str, int] = {
@@ -278,6 +329,16 @@ def build_alt_names(name: str, tags: osmium.osm.TagList) -> str:
         if expanded.lower() not in seen:
             seen.add(expanded.lower())
             aliases.append(expanded)
+    if re.search(r"\bmt\.?\b", lower_name):
+        expanded = re.sub(r"\bmt\.?\b", "Mount", name, flags=re.IGNORECASE)
+        if expanded.lower() not in seen:
+            seen.add(expanded.lower())
+            aliases.append(expanded)
+    if re.search(r"\bmount\b", lower_name):
+        shortened = re.sub(r"\bmount\b", "Mt", name, flags=re.IGNORECASE)
+        if shortened.lower() not in seen:
+            seen.add(shortened.lower())
+            aliases.append(shortened)
 
     return " | ".join(aliases)
 
@@ -324,8 +385,26 @@ def classify_poi(tags: osmium.osm.TagList) -> Tuple[Optional[str], int]:
         return "hospital", 55
 
     leisure = tags.get("leisure")
-    if leisure in ("park", "stadium", "sports_centre", "resort", "marina"):
-        return "landmark", 54
+    if leisure in ("park", "stadium", "sports_centre", "resort", "marina", "nature_reserve", "beach_resort", "water_park", "garden"):
+        return "landmark", 58 if leisure in ("nature_reserve", "park") else 54
+
+    natural = tags.get("natural")
+    if natural in NATURAL_IMPORTANCE and tags.get("name"):
+        return "landmark", NATURAL_IMPORTANCE[natural]
+
+    if tags.get("waterway") == "waterfall" and tags.get("name"):
+        return "landmark", 70
+
+    if tags.get("mountain_pass") == "yes" and tags.get("name"):
+        return "landmark", 66
+
+    boundary = tags.get("boundary")
+    if boundary in ("national_park", "protected_area") and tags.get("name"):
+        return "landmark", 78 if boundary == "national_park" else 68
+
+    historic = tags.get("historic")
+    if historic in HISTORIC_LANDMARKS and tags.get("name"):
+        return "landmark", 62
 
     office = tags.get("office")
     if office in ("government", "diplomatic"):
@@ -349,6 +428,18 @@ def compute_importance(base_importance: int, tags: osmium.osm.TagList) -> int:
     score = base_importance
     if tags.get("wikidata") or tags.get("wikipedia"):
         score += 12
+    ele = tags.get("ele")
+    if ele and tags.get("natural") in ("peak", "volcano", "ridge"):
+        try:
+            meters = float(re.sub(r"[^\d.]", "", ele))
+            if meters >= 2000:
+                score += 14
+            elif meters >= 1000:
+                score += 9
+            elif meters >= 400:
+                score += 4
+        except ValueError:
+            pass
     if tags.get("brand"):
         score += 6
     if tags.get("opening_hours"):
@@ -816,6 +907,36 @@ def populate_barangays(conn: sqlite3.Connection, admin_index: AdminSpatialIndex)
                 round(rec.centroid_lon, 6),
             ),
         )
+
+    # Also index Regions (4), Provinces (5), and Cities/Municipalities (8) from admin polygons
+    level_meta = {4: (94, "Region"), 5: (90, "Province"), 8: (82, "City / Municipality")}
+    for level, (imp, label) in level_meta.items():
+        for rec in admin_index.records.get(level, []):
+            pt = Point(rec.centroid_lon, rec.centroid_lat)
+            city = rec.name if level == 8 else ""
+            province = rec.name if level == 5 else admin_index.lookup_level(5, pt)
+            region = rec.name if level == 4 else admin_index.lookup_level(4, pt)
+            addr = ", ".join(p for p in (province if level == 8 else "", region if level != 4 else "Philippines") if p)
+            cur.execute(
+                """
+                INSERT INTO places (
+                  osm_id, name, alt_names, category, street, barangay, city, province, region,
+                  address_text, lat, lon, importance
+                ) VALUES (?, ?, ?, 'place', '', '', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"relation/{rec.osm_id}",
+                    rec.name,
+                    f"{rec.name} {label}",
+                    city,
+                    province,
+                    region,
+                    addr,
+                    round(rec.centroid_lat, 6),
+                    round(rec.centroid_lon, 6),
+                    imp,
+                ),
+            )
     return count
 
 

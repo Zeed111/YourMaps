@@ -217,8 +217,10 @@ export async function searchPlaces(
       fetchLimit
     );
 
+    const builtinMatches = searchBuiltinPlaces(query, cameraCenter, Math.min(limit, 10));
+
     if (rows.length === 0) {
-      return searchBuiltinPlaces(query, cameraCenter, limit);
+      return builtinMatches;
     }
 
     const mapped = rows.map((row) => {
@@ -228,6 +230,21 @@ export async function searchPlaces(
       const combinedScore = -row.rank + row.importance * 0.08 + proximityBoost;
       return { place, combinedScore };
     });
+
+    // Merge high-confidence built-in PH landmarks/mountains/provinces not yet indexed in ph_search.sqlite
+    for (const bp of builtinMatches) {
+      const duplicate = mapped.some(
+        ({ place }) =>
+          place.name.toLowerCase() === bp.name.toLowerCase() &&
+          haversineMeters(place.lat, place.lon, bp.lat, bp.lon) < 500
+      );
+      if (!duplicate) {
+        const lowerQ = query.trim().toLowerCase();
+        const lowerName = bp.name.toLowerCase();
+        const exactBonus = lowerName === lowerQ ? 18 : lowerName.includes(lowerQ) ? 11 : 7;
+        mapped.push({ place: bp, combinedScore: exactBonus });
+      }
+    }
 
     mapped.sort((a, b) => b.combinedScore - a.combinedScore);
     return mapped.slice(0, limit).map((item) => item.place);

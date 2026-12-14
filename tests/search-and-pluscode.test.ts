@@ -109,3 +109,20 @@ test('phBuiltinPlaces resolves QC, BGC, MOA, hospitals nearby, and offline rever
   assert.ok(rev.name.length > 0);
   assert.equal(rev.isDroppedPin, true);
 });
+
+test('nationwide PH mountain and nature queries expand Mt./Bundok and resolve major peaks', () => {
+  const mtNorm = normalizePhQuery('Mt. Pulag');
+  assert.equal(mtNorm.expanded, 'mount pulag');
+
+  const pulag = searchBuiltinPlaces('Mt Pulag', [121.0244, 14.5547], 10);
+  assert.ok(pulag.some((p) => p.name === 'Mount Pulag'));
+
+  const apo = searchBuiltinPlaces('Bundok Apo', [121.0244, 14.5547], 10);
+  assert.ok(apo.some((p) => p.name === 'Mount Apo'));
+
+  const osmena = searchBuiltinPlaces('Osmena Peak', [121.0244, 14.5547], 10);
+  assert.ok(osmena.some((p) => p.name === 'Osmeña Peak'));
+
+  const sagada = searchBuiltinPlaces('Sagada', [121.0244, 14.5547], 10);
+  assert.ok(sagada.some((p) => p.name === 'Sagada'));
+});
