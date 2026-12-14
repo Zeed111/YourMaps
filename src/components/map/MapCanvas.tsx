@@ -2,6 +2,7 @@ import {
   Camera,
   GeoJSONSource,
   Layer,
+  LogManager,
   Map,
   type CameraRef,
   type MapRef,
@@ -11,6 +12,7 @@ import {
 } from '@maplibre/maplibre-react-native';
 import React, {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -18,10 +20,15 @@ import React, {
   useRef,
 } from 'react';
 import { StyleSheet, View, type NativeSyntheticEvent } from 'react-native';
+import type { FeatureCollection, LineString, Point, Polygon } from 'geojson';
 
 import { PH_CAMERA } from '@/constants/config';
+import {
+  type CameraFollowSnapshot,
+  shouldUpdateFollowCamera,
+} from '@/services/location/locationStabilizer';
 import { buildProtomapsStyle } from '@/services/map/protomapsStyle';
-import type { BoundingBox, LngLat, PlaceResult } from '@/types/map';
+import type { BoundingBox, LngLat, PlaceResult, ResolvedMapTheme } from '@/types/map';
 
 import {
   MAP_OVERLAY_IDS,
@@ -38,6 +45,252 @@ import {
   type MapCanvasHandle,
   type MapCanvasProps,
 } from './MapCanvas.types';
+
+// Offline map assets intentionally subset Noto Sans glyphs to Latin + PH symbols
+// (0-1023, 8192-8703) to keep bundle size small. Suppress expected missing-range logs
+// when an OSM label contains an occasional Cyrillic/CJK/Arabic character.
+LogManager.onLog((event) => event.message.includes('Failed to load glyph range'));
+
+const FOLLOW_EASE_DURATION_MS = 240;
+
+const INITIAL_VIEW_STATE = {
+  center: [PH_CAMERA.metroManilaCenter[0], PH_CAMERA.metroManilaCenter[1]] as LngLat,
+  zoom: PH_CAMERA.metroManilaZoom,
+  pitch: 0,
+  bearing: 0,
+};
+
+const MAX_BOUNDS: BoundingBox = [
+  PH_CAMERA.bounds[0] - 2,
+  PH_CAMERA.bounds[1] - 2,
+  PH_CAMERA.bounds[2] + 2,
+  PH_CAMERA.bounds[3] + 2,
+];
+
+const ZERO_PADDING = {
+  top: 0,
+  right: 0,
+  bottom: 0,
+  left: 0,
+};
+
+const ROUND_LINE_LAYOUT = {
+  'line-cap': 'round' as const,
+  'line-join': 'round' as const,
+};
+
+const ALT_CASING_PAINT_LIGHT = {
+  'line-color': ROUTE_COLORS.altCasingLight,
+  'line-width': 8,
+  'line-opacity': 0.72,
+};
+
+const ALT_CASING_PAINT_DARK = {
+  'line-color': ROUTE_COLORS.altCasingDark,
+  'line-width': 8,
+  'line-opacity': 0.72,
+};
+
+const ALT_LINE_PAINT_LIGHT = {
+  'line-color': ROUTE_COLORS.altLineLight,
+  'line-width': 4.5,
+  'line-opacity': 0.9,
+};
+
+const ALT_LINE_PAINT_DARK = {
+  'line-color': ROUTE_COLORS.altLineDark,
+  'line-width': 4.5,
+  'line-opacity': 0.9,
+};
+
+const ACTIVE_ROUTE_CASING_PAINT = {
+  'line-color': ROUTE_COLORS.activeCasing,
+  'line-width': 9.5,
+  'line-opacity': 0.95,
+};
+
+const ACTIVE_ROUTE_LINE_PAINT = {
+  'line-color': ROUTE_COLORS.activeLine,
+  'line-width': 5.5,
+  'line-opacity': 1,
+};
+
+const SAVED_PLACES_PAINT = {
+  'circle-radius': 7,
+  'circle-color': '#F59E0B',
+  'circle-stroke-color': '#FFFFFF',
+  'circle-stroke-width': 2.2,
+};
+
+const SEARCH_RESULTS_PAINT = {
+  'circle-radius': 7.5,
+  'circle-color': '#EF4444',
+  'circle-stroke-color': '#FFFFFF',
+  'circle-stroke-width': 2.2,
+};
+
+const SELECTED_PLACE_HALO_PAINT = {
+  'circle-radius': 18,
+  'circle-color': '#EF4444',
+  'circle-opacity': 0.22,
+};
+
+const SELECTED_PLACE_PIN_PAINT = {
+  'circle-radius': 9.5,
+  'circle-color': '#DC2626',
+  'circle-stroke-color': '#FFFFFF',
+  'circle-stroke-width': 3,
+};
+
+const USER_HEADING_PAINT = {
+  'fill-color': '#3B82F6',
+  'fill-opacity': 0.24,
+};
+
+const USER_LOCATION_ACCURACY_PAINT = {
+  'circle-radius': 18,
+  'circle-color': '#3B82F6',
+  'circle-opacity': 0.2,
+};
+
+const USER_LOCATION_DOT_PAINT = {
+  'circle-radius': 7.5,
+  'circle-color': '#2563EB',
+  'circle-stroke-color': '#FFFFFF',
+  'circle-stroke-width': 2.8,
+};
+
+const AltRoutesOverlay = memo(function AltRoutesOverlay({
+  data,
+  theme,
+  onPress,
+}: {
+  data: FeatureCollection<LineString>;
+  theme: ResolvedMapTheme;
+  onPress: (event: NativeSyntheticEvent<PressEventWithFeatures>) => void;
+}) {
+  return (
+    <GeoJSONSource id={MAP_OVERLAY_IDS.altRoutesSource} data={data} onPress={onPress}>
+      <Layer
+        id={MAP_OVERLAY_IDS.altRoutesCasingLayer}
+        type="line"
+        layout={ROUND_LINE_LAYOUT}
+        paint={theme === 'dark' ? ALT_CASING_PAINT_DARK : ALT_CASING_PAINT_LIGHT}
+      />
+      <Layer
+        id={MAP_OVERLAY_IDS.altRoutesLineLayer}
+        type="line"
+        layout={ROUND_LINE_LAYOUT}
+        paint={theme === 'dark' ? ALT_LINE_PAINT_DARK : ALT_LINE_PAINT_LIGHT}
+      />
+    </GeoJSONSource>
+  );
+});
+
+const ActiveRouteOverlay = memo(function ActiveRouteOverlay({
+  data,
+}: {
+  data: FeatureCollection<LineString>;
+}) {
+  return (
+    <GeoJSONSource id={MAP_OVERLAY_IDS.activeRouteSource} data={data}>
+      <Layer
+        id={MAP_OVERLAY_IDS.activeRouteCasingLayer}
+        type="line"
+        layout={ROUND_LINE_LAYOUT}
+        paint={ACTIVE_ROUTE_CASING_PAINT}
+      />
+      <Layer
+        id={MAP_OVERLAY_IDS.activeRouteLineLayer}
+        type="line"
+        layout={ROUND_LINE_LAYOUT}
+        paint={ACTIVE_ROUTE_LINE_PAINT}
+      />
+    </GeoJSONSource>
+  );
+});
+
+const SavedPlacesOverlay = memo(function SavedPlacesOverlay({
+  data,
+  onPress,
+}: {
+  data: FeatureCollection<Point>;
+  onPress: (event: NativeSyntheticEvent<PressEventWithFeatures>) => void;
+}) {
+  return (
+    <GeoJSONSource id={MAP_OVERLAY_IDS.savedPlacesSource} data={data} onPress={onPress}>
+      <Layer id={MAP_OVERLAY_IDS.savedPlacesLayer} type="circle" paint={SAVED_PLACES_PAINT} />
+    </GeoJSONSource>
+  );
+});
+
+const SearchResultsOverlay = memo(function SearchResultsOverlay({
+  data,
+  onPress,
+}: {
+  data: FeatureCollection<Point>;
+  onPress: (event: NativeSyntheticEvent<PressEventWithFeatures>) => void;
+}) {
+  return (
+    <GeoJSONSource id={MAP_OVERLAY_IDS.searchResultsSource} data={data} onPress={onPress}>
+      <Layer id={MAP_OVERLAY_IDS.searchResultsLayer} type="circle" paint={SEARCH_RESULTS_PAINT} />
+    </GeoJSONSource>
+  );
+});
+
+const SelectedPlaceOverlay = memo(function SelectedPlaceOverlay({
+  data,
+}: {
+  data: FeatureCollection<Point>;
+}) {
+  return (
+    <GeoJSONSource id={MAP_OVERLAY_IDS.selectedPlaceSource} data={data}>
+      <Layer
+        id={MAP_OVERLAY_IDS.selectedPlaceHaloLayer}
+        type="circle"
+        paint={SELECTED_PLACE_HALO_PAINT}
+      />
+      <Layer
+        id={MAP_OVERLAY_IDS.selectedPlacePinLayer}
+        type="circle"
+        paint={SELECTED_PLACE_PIN_PAINT}
+      />
+    </GeoJSONSource>
+  );
+});
+
+const UserHeadingOverlay = memo(function UserHeadingOverlay({
+  data,
+}: {
+  data: FeatureCollection<Polygon>;
+}) {
+  return (
+    <GeoJSONSource id={MAP_OVERLAY_IDS.userHeadingSource} data={data}>
+      <Layer id={MAP_OVERLAY_IDS.userHeadingLayer} type="fill" paint={USER_HEADING_PAINT} />
+    </GeoJSONSource>
+  );
+});
+
+const UserLocationOverlay = memo(function UserLocationOverlay({
+  data,
+}: {
+  data: FeatureCollection<Point>;
+}) {
+  return (
+    <GeoJSONSource id={MAP_OVERLAY_IDS.userLocationSource} data={data}>
+      <Layer
+        id={MAP_OVERLAY_IDS.userLocationAccuracyLayer}
+        type="circle"
+        paint={USER_LOCATION_ACCURACY_PAINT}
+      />
+      <Layer
+        id={MAP_OVERLAY_IDS.userLocationDotLayer}
+        type="circle"
+        paint={USER_LOCATION_DOT_PAINT}
+      />
+    </GeoJSONSource>
+  );
+});
 
 function clampPitch(pitch?: number): number | undefined {
   if (pitch == null) return undefined;
@@ -72,6 +325,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
 ) {
   const mapRef = useRef<MapRef>(null);
   const cameraRef = useRef<CameraRef>(null);
+  const lastCameraTargetRef = useRef<CameraFollowSnapshot | null>(null);
 
   const viewStateRef = useRef<{
     center: LngLat;
@@ -96,6 +350,21 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       buildings3D,
     });
   }, [styleObject, theme, assets, pmtilesSource, buildings3D]);
+
+  const mapStyleJson = useMemo(
+    () => (resolvedStyle ? JSON.stringify(resolvedStyle) : null),
+    [resolvedStyle]
+  );
+
+  const contentInset = useMemo(
+    () => ({
+      top: topPadding,
+      right: 0,
+      bottom: bottomPadding,
+      left: 0,
+    }),
+    [topPadding, bottomPadding]
+  );
 
   const altRoutesGeoJson = useMemo(
     () => buildAlternativeRoutesGeoJSON(routes, activeRouteIndex),
@@ -138,41 +407,71 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     return map;
   }, [searchResults]);
 
-  // Smoothly follow user GPS & sync 2D/3D chase camera when cameraMode is active
+  // Smoothly follow user GPS & sync 2D/3D chase camera with deadband/throttle gating
   useEffect(() => {
     if (!cameraRef.current || !userLocation || cameraMode === 'free') {
+      if (cameraMode === 'free') {
+        lastCameraTargetRef.current = null;
+      }
+      return;
+    }
+
+    const nowMs = Date.now();
+    const targetBearing = cameraMode === 'compass3d' ? effectiveHeading : 0;
+    const shouldAnimate = shouldUpdateFollowCamera(lastCameraTargetRef.current, {
+      lon: userLocation.lon,
+      lat: userLocation.lat,
+      bearing: targetBearing,
+      mode: cameraMode,
+      bottomPadding,
+      topPadding,
+      nowMs,
+    });
+    if (!shouldAnimate) {
       return;
     }
 
     const center: LngLat = [userLocation.lon, userLocation.lat];
+    lastCameraTargetRef.current = {
+      lon: userLocation.lon,
+      lat: userLocation.lat,
+      bearing: targetBearing,
+      mode: cameraMode,
+      bottomPadding,
+      topPadding,
+      timestamp: nowMs,
+    };
+
+    const currentZoom = Number.isFinite(viewStateRef.current.zoom)
+      ? viewStateRef.current.zoom
+      : PH_CAMERA.metroManilaZoom;
+    const currentBearing = Number.isFinite(viewStateRef.current.bearing)
+      ? viewStateRef.current.bearing
+      : 0;
+    const safeBearing =
+      effectiveHeading != null && Number.isFinite(effectiveHeading)
+        ? effectiveHeading
+        : currentBearing;
 
     if (cameraMode === 'compass3d') {
+      // `<Map contentInset>` already reserves `topPadding` & `bottomPadding`,
+      // so zero extra padding places the user puck dead-center in the visible map area.
       cameraRef.current.easeTo({
         center,
-        zoom: Math.max(viewStateRef.current.zoom, PH_CAMERA.navZoom),
+        zoom: Math.max(currentZoom, PH_CAMERA.navZoom),
         pitch: Math.min(PH_CAMERA.navPitch, PH_CAMERA.maxPitch),
-        bearing: effectiveHeading ?? viewStateRef.current.bearing,
-        padding: {
-          top: topPadding + 48,
-          right: 24,
-          bottom: bottomPadding + 140,
-          left: 24,
-        },
-        duration: 500,
+        bearing: safeBearing,
+        padding: ZERO_PADDING,
+        duration: FOLLOW_EASE_DURATION_MS,
       });
     } else if (cameraMode === 'follow') {
       cameraRef.current.easeTo({
         center,
-        zoom: Math.max(viewStateRef.current.zoom, 15.5),
+        zoom: Math.max(currentZoom, 15.5),
         pitch: 0,
         bearing: 0,
-        padding: {
-          top: topPadding + 24,
-          right: 24,
-          bottom: bottomPadding + 24,
-          left: 24,
-        },
-        duration: 450,
+        padding: ZERO_PADDING,
+        duration: FOLLOW_EASE_DURATION_MS,
       });
     }
   }, [cameraMode, userLocation, effectiveHeading, bottomPadding, topPadding]);
@@ -211,8 +510,10 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
         }
       },
       fitBounds: (bbox: BoundingBox, padding?: number | CameraPadding) => {
+        // `<Map contentInset>` already reserves `topPadding` & `bottomPadding` on native,
+        // so pass only modest additive breathing room to avoid exceeding map height.
         cameraRef.current?.fitBounds(bbox, {
-          padding: normalizePadding(padding, bottomPadding + 48, topPadding + 64),
+          padding: normalizePadding(padding, 48, 56),
           duration: 750,
         });
       },
@@ -234,7 +535,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
         });
       },
     }),
-    [bottomPadding, topPadding]
+    []
   );
 
   const handleRegionWillChange = useCallback(
@@ -249,12 +550,23 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   const handleRegionDidChange = useCallback(
     (event: NativeSyntheticEvent<ViewStateChangeEvent>) => {
       const { center, zoom, bearing, pitch, bounds } = event.nativeEvent;
-      viewStateRef.current = { center, zoom, bearing, pitch };
+      if (
+        !Number.isFinite(zoom) ||
+        !Number.isFinite(bearing) ||
+        !Array.isArray(center) ||
+        center.length < 2 ||
+        !Number.isFinite(center[0]) ||
+        !Number.isFinite(center[1])
+      ) {
+        return;
+      }
+      const safePitch = Number.isFinite(pitch) ? pitch : viewStateRef.current.pitch;
+      viewStateRef.current = { center, zoom, bearing, pitch: safePitch };
       onCameraChange?.({
         center,
         zoom,
         bearing,
-        pitch,
+        pitch: safePitch,
         bounds,
       });
     },
@@ -315,7 +627,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     [searchResultMap, onSelectPlace]
   );
 
-  if (!resolvedStyle) {
+  if (!mapStyleJson) {
     return (
       <View
         style={[
@@ -326,29 +638,19 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     );
   }
 
-  const altCasingColor =
-    theme === 'dark' ? ROUTE_COLORS.altCasingDark : ROUTE_COLORS.altCasingLight;
-  const altLineColor =
-    theme === 'dark' ? ROUTE_COLORS.altLineDark : ROUTE_COLORS.altLineLight;
-
   return (
     <View style={styles.container}>
       <Map
         ref={mapRef}
         style={styles.map}
-        mapStyle={resolvedStyle}
+        mapStyle={mapStyleJson}
         logo={false}
         compass={false}
         attribution={false}
         scaleBar={false}
         touchPitch
         touchRotate
-        contentInset={{
-          top: topPadding,
-          right: 0,
-          bottom: bottomPadding,
-          left: 0,
-        }}
+        contentInset={contentInset}
         onPress={handleMapPress}
         onLongPress={handleMapLongPress}
         onRegionWillChange={handleRegionWillChange}
@@ -356,179 +658,36 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       >
         <Camera
           ref={cameraRef}
-          initialViewState={{
-            center: [PH_CAMERA.metroManilaCenter[0], PH_CAMERA.metroManilaCenter[1]],
-            zoom: PH_CAMERA.metroManilaZoom,
-            pitch: 0,
-            bearing: 0,
-          }}
+          initialViewState={INITIAL_VIEW_STATE}
           minZoom={4}
           maxZoom={19}
-          maxBounds={[
-            PH_CAMERA.bounds[0] - 2,
-            PH_CAMERA.bounds[1] - 2,
-            PH_CAMERA.bounds[2] + 2,
-            PH_CAMERA.bounds[3] + 2,
-          ]}
+          maxBounds={MAX_BOUNDS}
         />
 
         {/* Alternative routes (tappable to switch active route) */}
-        <GeoJSONSource
-          id={MAP_OVERLAY_IDS.altRoutesSource}
+        <AltRoutesOverlay
           data={altRoutesGeoJson}
+          theme={theme}
           onPress={handleAltRoutePress}
-        >
-          <Layer
-            id={MAP_OVERLAY_IDS.altRoutesCasingLayer}
-            type="line"
-            layout={{
-              'line-cap': 'round',
-              'line-join': 'round',
-            }}
-            paint={{
-              'line-color': altCasingColor,
-              'line-width': 8,
-              'line-opacity': 0.72,
-            }}
-          />
-          <Layer
-            id={MAP_OVERLAY_IDS.altRoutesLineLayer}
-            type="line"
-            layout={{
-              'line-cap': 'round',
-              'line-join': 'round',
-            }}
-            paint={{
-              'line-color': altLineColor,
-              'line-width': 4.5,
-              'line-opacity': 0.9,
-            }}
-          />
-        </GeoJSONSource>
+        />
 
         {/* Active route (Google-Maps-style dark blue casing + bright blue inner line) */}
-        <GeoJSONSource id={MAP_OVERLAY_IDS.activeRouteSource} data={activeRouteGeoJson}>
-          <Layer
-            id={MAP_OVERLAY_IDS.activeRouteCasingLayer}
-            type="line"
-            layout={{
-              'line-cap': 'round',
-              'line-join': 'round',
-            }}
-            paint={{
-              'line-color': ROUTE_COLORS.activeCasing,
-              'line-width': 9.5,
-              'line-opacity': 0.95,
-            }}
-          />
-          <Layer
-            id={MAP_OVERLAY_IDS.activeRouteLineLayer}
-            type="line"
-            layout={{
-              'line-cap': 'round',
-              'line-join': 'round',
-            }}
-            paint={{
-              'line-color': ROUTE_COLORS.activeLine,
-              'line-width': 5.5,
-              'line-opacity': 1,
-            }}
-          />
-        </GeoJSONSource>
+        <ActiveRouteOverlay data={activeRouteGeoJson} />
 
         {/* Saved places markers */}
-        <GeoJSONSource
-          id={MAP_OVERLAY_IDS.savedPlacesSource}
-          data={savedPlacesGeoJson}
-          onPress={handleSavedPlacePress}
-        >
-          <Layer
-            id={MAP_OVERLAY_IDS.savedPlacesLayer}
-            type="circle"
-            paint={{
-              'circle-radius': 7,
-              'circle-color': '#F59E0B',
-              'circle-stroke-color': '#FFFFFF',
-              'circle-stroke-width': 2.2,
-            }}
-          />
-        </GeoJSONSource>
+        <SavedPlacesOverlay data={savedPlacesGeoJson} onPress={handleSavedPlacePress} />
 
         {/* Search result markers */}
-        <GeoJSONSource
-          id={MAP_OVERLAY_IDS.searchResultsSource}
-          data={searchResultsGeoJson}
-          onPress={handleSearchResultPress}
-        >
-          <Layer
-            id={MAP_OVERLAY_IDS.searchResultsLayer}
-            type="circle"
-            paint={{
-              'circle-radius': 7.5,
-              'circle-color': '#EF4444',
-              'circle-stroke-color': '#FFFFFF',
-              'circle-stroke-width': 2.2,
-            }}
-          />
-        </GeoJSONSource>
+        <SearchResultsOverlay data={searchResultsGeoJson} onPress={handleSearchResultPress} />
 
         {/* Selected place / dropped pin */}
-        <GeoJSONSource id={MAP_OVERLAY_IDS.selectedPlaceSource} data={selectedPlaceGeoJson}>
-          <Layer
-            id={MAP_OVERLAY_IDS.selectedPlaceHaloLayer}
-            type="circle"
-            paint={{
-              'circle-radius': 18,
-              'circle-color': '#EF4444',
-              'circle-opacity': 0.22,
-            }}
-          />
-          <Layer
-            id={MAP_OVERLAY_IDS.selectedPlacePinLayer}
-            type="circle"
-            paint={{
-              'circle-radius': 9.5,
-              'circle-color': '#DC2626',
-              'circle-stroke-color': '#FFFFFF',
-              'circle-stroke-width': 3,
-            }}
-          />
-        </GeoJSONSource>
+        <SelectedPlaceOverlay data={selectedPlaceGeoJson} />
 
         {/* Live user heading cone */}
-        <GeoJSONSource id={MAP_OVERLAY_IDS.userHeadingSource} data={userHeadingGeoJson}>
-          <Layer
-            id={MAP_OVERLAY_IDS.userHeadingLayer}
-            type="fill"
-            paint={{
-              'fill-color': '#3B82F6',
-              'fill-opacity': 0.24,
-            }}
-          />
-        </GeoJSONSource>
+        <UserHeadingOverlay data={userHeadingGeoJson} />
 
         {/* Live user GPS puck */}
-        <GeoJSONSource id={MAP_OVERLAY_IDS.userLocationSource} data={userLocationGeoJson}>
-          <Layer
-            id={MAP_OVERLAY_IDS.userLocationAccuracyLayer}
-            type="circle"
-            paint={{
-              'circle-radius': 18,
-              'circle-color': '#3B82F6',
-              'circle-opacity': 0.2,
-            }}
-          />
-          <Layer
-            id={MAP_OVERLAY_IDS.userLocationDotLayer}
-            type="circle"
-            paint={{
-              'circle-radius': 7.5,
-              'circle-color': '#2563EB',
-              'circle-stroke-color': '#FFFFFF',
-              'circle-stroke-width': 2.8,
-            }}
-          />
-        </GeoJSONSource>
+        <UserLocationOverlay data={userLocationGeoJson} />
       </Map>
     </View>
   );

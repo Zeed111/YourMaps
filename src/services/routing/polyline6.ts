@@ -95,16 +95,23 @@ export function computeBbox(coords: LngLat[]): BoundingBox {
   return [minLng, minLat, maxLng, maxLat];
 }
 
+const cumulativeDistancesCache = new WeakMap<readonly LngLat[], number[]>();
+
 /**
- * Cumulative distances in meters at each vertex of a polyline.
+ * Cumulative distances in meters at each vertex of a polyline (memoized by coordinate array identity).
  */
-export function computeCumulativeDistances(coords: LngLat[]): number[] {
+export function computeCumulativeDistances(coords: readonly LngLat[]): number[] {
+  const cached = cumulativeDistancesCache.get(coords);
+  if (cached) return cached;
+
   const cum: number[] = new Array(coords.length);
-  if (coords.length === 0) return cum;
-  cum[0] = 0;
-  for (let i = 1; i < coords.length; i++) {
-    cum[i] = cum[i - 1] + haversineMeters(coords[i - 1], coords[i]);
+  if (coords.length > 0) {
+    cum[0] = 0;
+    for (let i = 1; i < coords.length; i++) {
+      cum[i] = cum[i - 1] + haversineMeters(coords[i - 1], coords[i]);
+    }
   }
+  cumulativeDistancesCache.set(coords, cum);
   return cum;
 }
 
@@ -123,7 +130,7 @@ export interface PolylineProjection {
  */
 export function projectPointToPolyline(
   point: LngLat,
-  coords: LngLat[],
+  coords: readonly LngLat[],
   cumulativeDistances?: number[]
 ): PolylineProjection {
   if (coords.length === 0) {

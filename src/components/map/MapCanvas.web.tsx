@@ -17,6 +17,10 @@ import React, {
 import { StyleSheet, View } from 'react-native';
 
 import { PH_CAMERA } from '@/constants/config';
+import {
+  type CameraFollowSnapshot,
+  shouldUpdateFollowCamera,
+} from '@/services/location/locationStabilizer';
 import { BUILDINGS_3D_LAYER_ID, buildProtomapsStyle } from '@/services/map/protomapsStyle';
 import type { BoundingBox, LngLat, PlaceResult } from '@/types/map';
 
@@ -260,6 +264,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const styleLoadedRef = useRef(false);
+  const lastCameraTargetRef = useRef<CameraFollowSnapshot | null>(null);
 
   // Keep latest callbacks & lookup data in refs so map event listeners never go stale.
   const callbacksRef = useRef({
@@ -579,14 +584,42 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     effectiveHeading,
   ]);
 
-  // Sync camera follow / 3D compass modes on Web.
+  // Sync camera follow / 3D compass modes on Web with deadband/throttle gating.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !userLocation || cameraMode === 'free') {
+      if (cameraMode === 'free') {
+        lastCameraTargetRef.current = null;
+      }
+      return;
+    }
+
+    const nowMs = Date.now();
+    const targetBearing = cameraMode === 'compass3d' ? effectiveHeading : 0;
+    const shouldAnimate = shouldUpdateFollowCamera(lastCameraTargetRef.current, {
+      lon: userLocation.lon,
+      lat: userLocation.lat,
+      bearing: targetBearing,
+      mode: cameraMode,
+      bottomPadding,
+      topPadding,
+      nowMs,
+    });
+    if (!shouldAnimate) {
       return;
     }
 
     const center: LngLat = [userLocation.lon, userLocation.lat];
+    lastCameraTargetRef.current = {
+      lon: userLocation.lon,
+      lat: userLocation.lat,
+      bearing: targetBearing,
+      mode: cameraMode,
+      bottomPadding,
+      topPadding,
+      timestamp: nowMs,
+    };
+
     if (cameraMode === 'compass3d') {
       map.easeTo({
         center,
@@ -594,12 +627,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
         pitch: Math.min(PH_CAMERA.navPitch, PH_CAMERA.maxPitch),
         bearing: effectiveHeading ?? map.getBearing(),
         padding: {
-          top: topPadding + 48,
-          right: 24,
-          bottom: bottomPadding + 140,
-          left: 24,
+          top: topPadding,
+          right: 0,
+          bottom: bottomPadding,
+          left: 0,
         },
-        duration: 500,
+        duration: 320,
       });
     } else if (cameraMode === 'follow') {
       map.easeTo({
@@ -608,12 +641,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
         pitch: 0,
         bearing: 0,
         padding: {
-          top: topPadding + 24,
-          right: 24,
-          bottom: bottomPadding + 24,
-          left: 24,
+          top: topPadding,
+          right: 0,
+          bottom: bottomPadding,
+          left: 0,
         },
-        duration: 450,
+        duration: 320,
       });
     }
   }, [cameraMode, userLocation, effectiveHeading, bottomPadding, topPadding]);
@@ -643,13 +676,19 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
         });
       },
       fitBounds: (bbox: BoundingBox, padding?: number | CameraPadding) => {
+        const extra = normalizePadding(padding, 48, 56);
         mapRef.current?.fitBounds(
           [
             [bbox[0], bbox[1]],
             [bbox[2], bbox[3]],
           ],
           {
-            padding: normalizePadding(padding, bottomPadding + 48, topPadding + 64),
+            padding: {
+              top: extra.top + topPadding,
+              right: extra.right,
+              bottom: extra.bottom + bottomPadding,
+              left: extra.left,
+            },
             duration: 750,
           }
         );

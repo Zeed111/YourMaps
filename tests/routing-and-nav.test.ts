@@ -10,10 +10,12 @@ import {
 } from '@/services/routing/maneuverPhrases';
 import {
   createInitialNavProgress,
+  resetRerouteCooldown,
   updateNavigationProgress,
 } from '@/services/routing/navigationController';
 import {
   computeBbox,
+  computeCumulativeDistances,
   decodePolyline6,
   haversineMeters,
   projectPointToPolyline,
@@ -77,6 +79,10 @@ test('polyline6 decodes precision-6 coordinates and projects GPS onto route accu
   assert.equal(proj.segmentIndex, 0);
   assert.ok(proj.distanceFromRouteMeters > 8 && proj.distanceFromRouteMeters < 15);
   assert.ok(Math.abs(proj.snappedCoord[1] - 14.5547) < 1e-5);
+
+  const cum1 = computeCumulativeDistances(decoded);
+  const cum2 = computeCumulativeDistances(decoded);
+  assert.equal(cum1, cum2, 'Expected computeCumulativeDistances to reuse cached array for same coords');
 });
 
 test('buildValhallaRequest enforces PH <400cc motorcycle expressway ban and toll/ferry options', () => {
@@ -302,6 +308,8 @@ test('navigationController advances steps, fires staged voice cues (500m/150m/35
   let progress = createInitialNavProgress(route);
   let offRouteSince: number | null = null;
 
+  resetRerouteCooldown();
+
   // 1. ~400m before the turn -> triggers stage 3 (<=500m) Tagalog cue
   const r500 = updateNavigationProgress(
     route,
@@ -376,4 +384,41 @@ test('navigationController advances steps, fires staged voice cues (500m/150m/35
   assert.equal(off2.shouldReroute, true);
   assert.equal(off2.progress.isRerouting, true);
   assert.equal(off2.speechText, 'Rerouting');
+
+  // 6. Reroute finishes (or fails) while still off-route: cooldown suppresses another reroute for 15s
+  const postRerouteProgress = createInitialNavProgress(route);
+  const offCooldown1 = updateNavigationProgress(
+    route,
+    postRerouteProgress,
+    [121.026, 14.554],
+    0,
+    14000,
+    null,
+    'en'
+  );
+  assert.equal(offCooldown1.shouldReroute, false);
+
+  const offCooldown2 = updateNavigationProgress(
+    route,
+    offCooldown1.progress,
+    [121.026, 14.554],
+    0,
+    18000,
+    offCooldown1.offRouteSinceMs,
+    'en'
+  );
+  assert.equal(offCooldown2.shouldReroute, false, 'Expected reroute cooldown to block <15s re-trigger');
+
+  // 7. Once >=15s have elapsed since last reroute (13200 + 15000 = 28200), reroute is permitted again
+  const offAfterCooldown = updateNavigationProgress(
+    route,
+    offCooldown2.progress,
+    [121.026, 14.554],
+    0,
+    29000,
+    offCooldown2.offRouteSinceMs,
+    'en'
+  );
+  assert.equal(offAfterCooldown.shouldReroute, true);
+  assert.equal(offAfterCooldown.progress.isRerouting, true);
 });

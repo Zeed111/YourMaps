@@ -1,17 +1,23 @@
 import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, Platform, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 
-import { MapCanvas, type MapCanvasHandle } from '@/components/map';
+import {
+  MapCanvas,
+  type CameraChangeEvent,
+  type MapCanvasHandle,
+  type MapCanvasProps,
+} from '@/components/map';
 import {
   ExploreSheetContent,
   FloatingSearchBar,
   MapControlsOverlay,
+  type MapControlsOverlayProps,
   NavigationHud,
   PlaceDetailSheet,
   RoutePreviewSheet,
@@ -66,6 +72,7 @@ import type {
 } from '@/types/map';
 
 const NAV_KEEP_AWAKE_TAG = 'yourmaps-nav';
+const EMPTY_PLACES: PlaceResult[] = [];
 
 interface RouteErrorState {
   reason: 'web_unsupported' | 'pack_not_installed' | 'no_route' | 'error';
@@ -110,6 +117,37 @@ function persistPrefs(partial: Partial<UserPreferences>): void {
   void savePreferences(partial).catch(() => {});
 }
 
+type LiveMapCanvasProps = Omit<MapCanvasProps, 'userLocation' | 'userHeading'> & {
+  mapRef: RefObject<MapCanvasHandle | null>;
+};
+
+/**
+ * Isolates frequent GPS & compass updates to the map canvas so sheets, search bar,
+ * and floating controls do not re-render on every sensor tick.
+ */
+function LiveMapCanvas({ mapRef, ...props }: LiveMapCanvasProps) {
+  const { userLocation, userHeading } = useMapStore(
+    useShallow((state) => ({
+      userLocation: state.userLocation,
+      userHeading: state.userHeading,
+    }))
+  );
+  return (
+    <MapCanvas ref={mapRef} {...props} userLocation={userLocation} userHeading={userHeading} />
+  );
+}
+
+type LiveMapControlsOverlayProps = Omit<MapControlsOverlayProps, 'bearing'>;
+
+/**
+ * Isolates frequent camera bearing updates to the floating controls overlay so
+ * root MapScreen, sheets, and map canvas do not re-render on every camera move.
+ */
+function LiveMapControlsOverlay(props: LiveMapControlsOverlayProps) {
+  const bearing = useMapStore((state) => state.viewport?.bearing ?? 0);
+  return <MapControlsOverlay {...props} bearing={bearing} />;
+}
+
 export default function MapScreen() {
   const params = useLocalSearchParams<{ lat?: string; lng?: string; q?: string; name?: string }>();
   const insets = useSafeAreaInsets();
@@ -119,7 +157,10 @@ export default function MapScreen() {
   const mapRef = useRef<MapCanvasHandle>(null);
   const sheetVisibleHeight = useSharedValue(0);
   const offRouteSinceRef = useRef<number | null>(null);
+  const lastRerouteAtRef = useRef<number | null>(null);
   const routeRequestRef = useRef(0);
+  const navSessionRef = useRef(0);
+  const navStartSpeechAtRef = useRef(0);
   const handledDeepLinkRef = useRef<string | null>(null);
 
   const [assets, setAssets] = useState<MapAssetsPaths | null>(null);
@@ -134,9 +175,6 @@ export default function MapScreen() {
     buildings3D,
     voiceEnabled,
     voiceLanguage,
-    userLocation,
-    userHeading,
-    viewport,
     selectedPlace,
     activeCategory,
     searchQuery,
@@ -159,9 +197,6 @@ export default function MapScreen() {
       buildings3D: state.buildings3D,
       voiceEnabled: state.voiceEnabled,
       voiceLanguage: state.voiceLanguage,
-      userLocation: state.userLocation,
-      userHeading: state.userHeading,
-      viewport: state.viewport,
       selectedPlace: state.selectedPlace,
       activeCategory: state.activeCategory,
       searchQuery: state.searchQuery,
@@ -179,7 +214,8 @@ export default function MapScreen() {
   );
 
   const isNavigating = sheetMode === 'navigating';
-  const location = useUserLocation(isNavigating);
+  const trackingMode = isNavigating ? 'navigation' : 'active';
+  const location = useUserLocation(trackingMode);
 
   const basemapPath = packState.installedPaths.basemap ?? null;
   const searchDbPath = packState.installedPaths.search;
@@ -365,10 +401,10 @@ export default function MapScreen() {
           const first = result.routes[0];
           if (first) {
             mapRef.current?.fitBounds(first.bbox, {
-              top: insets.top + 70,
-              bottom: Math.round(windowHeight * 0.48) + 24,
-              left: 40,
-              right: 40,
+              top: Math.max(insets.top, 16) + 32,
+              bottom: 44,
+              left: 44,
+              right: 44,
             });
           }
         } else {
@@ -404,74 +440,116 @@ export default function MapScreen() {
   ]);
 
   // ---------------------------------------------------------------------------
-  // Live turn-by-turn updates from GPS
+  // Live turn-by-turn updates from GPS (subscribed directly to avoid full-screen re-renders)
   // ---------------------------------------------------------------------------
   useEffect(() => {
-    if (sheetMode !== 'navigating' || !userLocation) return;
+    if (sheetMode !== 'navigating') return;
 
-    const state = useMapStore.getState();
-    const route = state.routes[state.activeRouteIndex];
-    const nav = state.navigation;
-    if (!route || !nav) return;
+    let cancelled = false;
+    const sessionId = ++navSessionRef.current;
 
-    const result = updateNavigationProgress(
-      route,
-      nav,
-      [userLocation.lon, userLocation.lat],
-      userLocation.speedMps ?? 0,
-      Date.now(),
-      offRouteSinceRef.current,
-      state.voiceLanguage
-    );
+    const processNavigationFix = (loc: UserLocation, isInitialFix = false) => {
+      if (cancelled || sessionId !== navSessionRef.current) return;
+      const state = useMapStore.getState();
+      if (state.sheetMode !== 'navigating') return;
+      const route = state.routes[state.activeRouteIndex];
+      const nav = state.navigation;
+      if (!route || !nav) return;
 
-    offRouteSinceRef.current = result.offRouteSinceMs;
-    state.updateNavigation(result.progress);
-
-    if (result.speechText) {
-      void speakGuidance(result.speechText, {
-        enabled: state.voiceEnabled,
-        language: state.voiceLanguage,
-        urgent: result.isUrgentSpeech,
-      });
-    }
-
-    if (result.hasArrived) {
-      void deactivateKeepAwake(NAV_KEEP_AWAKE_TAG).catch(() => {});
-      state.clearRoutes();
-      state.setCameraMode('follow');
-      return;
-    }
-
-    if (result.shouldReroute && state.routeDestination) {
-      const dest = state.routeDestination;
-      const from: LngLat = [userLocation.lon, userLocation.lat];
-      computeOfflineRoute(
-        from,
-        [dest.lon, dest.lat],
-        state.routeOptions,
+      const nowMs = Date.now();
+      const result = updateNavigationProgress(
+        route,
+        nav,
+        [loc.lon, loc.lat],
+        loc.speedMps ?? 0,
+        nowMs,
+        offRouteSinceRef.current,
         state.voiceLanguage,
-        valhallaPath ? stripFileScheme(valhallaPath) : undefined
-      )
-        .then((reroute) => {
-          const latest = useMapStore.getState();
-          if (latest.sheetMode !== 'navigating') return;
-          if (reroute.ok && reroute.routes[0]) {
-            latest.setRoutes(reroute.routes, 0);
-            offRouteSinceRef.current = null;
-            latest.updateNavigation(createInitialNavProgress(reroute.routes[0]));
-          } else {
+        lastRerouteAtRef.current
+      );
+
+      offRouteSinceRef.current = result.offRouteSinceMs;
+      lastRerouteAtRef.current = result.lastRerouteAtMs ?? null;
+      state.updateNavigation(result.progress);
+
+      // Avoid duplicating/interrupting the initial maneuver cue already spoken by handleStartNavigation
+      const suppressDuplicateStartCue =
+        isInitialFix &&
+        !result.shouldReroute &&
+        !result.hasArrived &&
+        nowMs - navStartSpeechAtRef.current < 3000;
+
+      if (result.speechText && !suppressDuplicateStartCue) {
+        void speakGuidance(result.speechText, {
+          enabled: state.voiceEnabled,
+          language: state.voiceLanguage,
+          urgent: result.isUrgentSpeech,
+        });
+      }
+
+      if (result.hasArrived) {
+        offRouteSinceRef.current = null;
+        lastRerouteAtRef.current = null;
+        void deactivateKeepAwake(NAV_KEEP_AWAKE_TAG).catch(() => {});
+        state.clearRoutes();
+        state.setCameraMode('follow');
+        return;
+      }
+
+      if (result.shouldReroute && state.routeDestination) {
+        const dest = state.routeDestination;
+        const from: LngLat = [loc.lon, loc.lat];
+        const currentValhalla = state.packState.installedPaths.valhalla;
+        computeOfflineRoute(
+          from,
+          [dest.lon, dest.lat],
+          state.routeOptions,
+          state.voiceLanguage,
+          currentValhalla ? stripFileScheme(currentValhalla) : undefined
+        )
+          .then((reroute) => {
+            if (cancelled || sessionId !== navSessionRef.current) return;
+            const latest = useMapStore.getState();
+            if (latest.sheetMode !== 'navigating' || !latest.navigation) return;
+            if (reroute.ok && reroute.routes[0]) {
+              latest.setRoutes(reroute.routes, 0);
+              offRouteSinceRef.current = null;
+              latest.updateNavigation(createInitialNavProgress(reroute.routes[0]));
+            } else {
+              offRouteSinceRef.current = null;
+              latest.updateNavigation({ isRerouting: false });
+            }
+          })
+          .catch(() => {
+            if (cancelled || sessionId !== navSessionRef.current) return;
+            const latest = useMapStore.getState();
+            if (latest.sheetMode !== 'navigating' || !latest.navigation) return;
             offRouteSinceRef.current = null;
             latest.updateNavigation({ isRerouting: false });
-          }
-        })
-        .catch(() => {
-          offRouteSinceRef.current = null;
-          useMapStore.getState().updateNavigation({ isRerouting: false });
-        });
+          });
+      }
+    };
+
+    const initialLoc = useMapStore.getState().userLocation;
+    if (initialLoc) {
+      processNavigationFix(initialLoc, true);
     }
-    // Triggered by each new GPS fix only
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userLocation, sheetMode]);
+
+    let lastLoc = initialLoc;
+    const unsubscribe = useMapStore.subscribe((state) => {
+      if (state.userLocation && state.userLocation !== lastLoc) {
+        lastLoc = state.userLocation;
+        processNavigationFix(state.userLocation, false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      navSessionRef.current += 1;
+      lastRerouteAtRef.current = null;
+      unsubscribe();
+    };
+  }, [sheetMode]);
 
   // ---------------------------------------------------------------------------
   // Handlers
@@ -492,7 +570,7 @@ export default function MapScreen() {
     }
   }
 
-  async function dropPinAt(coord: LngLat, withHaptic: boolean) {
+  const dropPinAt = useCallback(async (coord: LngLat, withHaptic: boolean) => {
     if (withHaptic && Platform.OS !== 'web') {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     }
@@ -519,9 +597,9 @@ export default function MapScreen() {
         isDroppedPin: true,
       });
     }
-  }
+  }, []);
 
-  async function handlePressMap(coord: LngLat) {
+  const handlePressMap = useCallback(async (coord: LngLat) => {
     const store = useMapStore.getState();
     Keyboard.dismiss();
 
@@ -547,7 +625,44 @@ export default function MapScreen() {
     } catch {
       // ignore
     }
-  }
+  }, []);
+
+  const handleMapPress = useCallback(
+    (coord: LngLat) => {
+      void handlePressMap(coord);
+    },
+    [handlePressMap]
+  );
+
+  const handleMapLongPress = useCallback(
+    (coord: LngLat) => {
+      void dropPinAt(coord, true);
+    },
+    [dropPinAt]
+  );
+
+  const handleMapSelectPlace = useCallback((place: PlaceResult) => {
+    useMapStore.getState().selectPlace(place);
+  }, []);
+
+  const handleMapCameraChange = useCallback((event: CameraChangeEvent) => {
+    useMapStore.getState().setViewport({
+      center: event.center,
+      zoom: event.zoom,
+      bearing: event.bearing,
+      pitch: event.pitch,
+      bounds: event.bounds,
+    });
+  }, []);
+
+  const handleMapUserDragStart = useCallback(() => {
+    const store = useMapStore.getState();
+    if (store.cameraMode !== 'free') store.setCameraMode('free');
+  }, []);
+
+  const handleMapSelectRouteIndex = useCallback((index: number) => {
+    useMapStore.getState().setActiveRouteIndex(index);
+  }, []);
 
   function handleFocusSearch() {
     const store = useMapStore.getState();
@@ -659,6 +774,7 @@ export default function MapScreen() {
     const origin = store.userLocation
       ? userLocationToPlace(store.userLocation)
       : fallbackOriginPlace();
+    store.setCameraMode('free');
     store.setRoutes([]);
     store.setRouteOrigin(origin);
     store.setRouteDestination(place);
@@ -686,12 +802,14 @@ export default function MapScreen() {
     if (!route) return;
 
     offRouteSinceRef.current = null;
+    lastRerouteAtRef.current = null;
     store.setNavigation(createInitialNavProgress(route));
     void activateKeepAwakeAsync(NAV_KEEP_AWAKE_TAG).catch(() => {});
     location.start();
 
     const firstStep = route.steps[0];
     if (firstStep) {
+      navStartSpeechAtRef.current = Date.now();
       void speakGuidance(formatSpokenManeuver(firstStep, firstStep.lengthMeters, store.voiceLanguage), {
         enabled: store.voiceEnabled,
         language: store.voiceLanguage,
@@ -701,22 +819,18 @@ export default function MapScreen() {
   }
 
   function handleExitNavigation() {
+    navSessionRef.current += 1;
+    navStartSpeechAtRef.current = 0;
     useMapStore.getState().stopNavigation();
     offRouteSinceRef.current = null;
+    lastRerouteAtRef.current = null;
     void deactivateKeepAwake(NAV_KEEP_AWAKE_TAG).catch(() => {});
     void stopGuidance();
   }
 
   function handleRecenter() {
     location.start();
-    const store = useMapStore.getState();
-    store.cycleCameraMode();
-    if (store.userLocation) {
-      mapRef.current?.flyTo(
-        [store.userLocation.lon, store.userLocation.lat],
-        Math.max(store.viewport?.zoom ?? 0, 15)
-      );
-    }
+    useMapStore.getState().cycleCameraMode();
   }
 
   function handleCycleTheme() {
@@ -778,7 +892,11 @@ export default function MapScreen() {
     : sheetDetent === 'peek'
       ? Math.round(windowHeight * 0.19) + insets.bottom
       : Math.round(windowHeight * 0.48);
-  const topPadding = isNavigating ? 150 : 0;
+  const topPadding = isNavigating
+    ? 150
+    : sheetMode === 'routePreview'
+      ? Math.max(insets.top, 16)
+      : searchBarClearance;
 
   const isSaved = selectedPlace
     ? savedPlaces.some((p) => p.listId === 'favorites' && p.id === selectedPlace.id)
@@ -791,40 +909,27 @@ export default function MapScreen() {
   return (
     <View style={[styles.root, { backgroundColor: theme === 'dark' ? '#0B0F19' : '#E8EEF4' }]}>
       {assets ? (
-        <MapCanvas
-          ref={mapRef}
+        <LiveMapCanvas
+          mapRef={mapRef}
           theme={theme}
           buildings3D={buildings3D}
           pmtilesSource={basemapPath}
           localPmtilesFile={localPmtilesFile}
           assets={assets}
           cameraMode={cameraMode}
-          userLocation={userLocation}
-          userHeading={userHeading}
           routes={routes}
           activeRouteIndex={activeRouteIndex}
           selectedPlace={selectedPlace}
-          searchResults={searchResults}
+          searchResults={sheetMode === 'search' ? searchResults : EMPTY_PLACES}
           savedPlaces={savedPlaces}
           bottomPadding={bottomPadding}
           topPadding={topPadding}
-          onPressMap={(coord) => void handlePressMap(coord)}
-          onLongPressMap={(coord) => void dropPinAt(coord, true)}
-          onSelectPlace={(place) => useMapStore.getState().selectPlace(place)}
-          onCameraChange={(event) =>
-            useMapStore.getState().setViewport({
-              center: event.center,
-              zoom: event.zoom,
-              bearing: event.bearing,
-              pitch: event.pitch,
-              bounds: event.bounds,
-            })
-          }
-          onUserDragStart={() => {
-            const store = useMapStore.getState();
-            if (store.cameraMode !== 'free') store.setCameraMode('free');
-          }}
-          onSelectRouteIndex={(index) => useMapStore.getState().setActiveRouteIndex(index)}
+          onPressMap={handleMapPress}
+          onLongPressMap={handleMapLongPress}
+          onSelectPlace={handleMapSelectPlace}
+          onCameraChange={handleMapCameraChange}
+          onUserDragStart={handleMapUserDragStart}
+          onSelectRouteIndex={handleMapSelectRouteIndex}
         />
       ) : (
         <View style={styles.loading}>
@@ -850,12 +955,11 @@ export default function MapScreen() {
         onPressSettings={() => router.push('/settings')}
       />
 
-      <MapControlsOverlay
+      <LiveMapControlsOverlay
         theme={theme}
         themePreference={themePreference}
         cameraMode={cameraMode}
         buildings3D={buildings3D}
-        bearing={viewport?.bearing ?? 0}
         sheetMode={sheetMode}
         sheetVisibleHeight={sheetVisibleHeight}
         onResetNorth={() => mapRef.current?.resetNorth()}
@@ -865,6 +969,7 @@ export default function MapScreen() {
       />
 
       <MapBottomSheet
+        theme={theme}
         detent={sheetDetent}
         onDetentChange={(detent) => useMapStore.getState().setSheetDetent(detent)}
         detentHeights={detentHeights}

@@ -3,13 +3,29 @@ import { Platform } from 'react-native';
 import type { VoiceLanguage } from '@/types/map';
 
 const cachedVoiceId: Partial<Record<VoiceLanguage, string | null>> = {};
+let hasSpoken = false;
 
 function hasWebSpeechSupport(): boolean {
   if (Platform.OS !== 'web') return true;
   return typeof globalThis !== 'undefined' && 'speechSynthesis' in globalThis;
 }
 
+function getSpeechLanguageTag(language: VoiceLanguage): string {
+  // On Android, expo-speech uses `Locale.Builder().setLanguage(it)`, which rejects
+  // region-qualified BCP-47 tags like `en-PH`/`fil-PH` with `IllformedLocaleException`.
+  if (Platform.OS === 'android') {
+    return language === 'tl' ? 'fil' : 'en';
+  }
+  return language === 'tl' ? 'fil-PH' : 'en-PH';
+}
+
 async function resolveVoiceIdentifier(language: VoiceLanguage): Promise<string | undefined> {
+  // On Android, passing `options.voice` makes expo-speech dereference `textToSpeech.voices`,
+  // which can throw a native `NullPointerException: getVoices(...) must not be null` on
+  // Android 17 / unbound TTS engines inside an unawaited `ExponentSpeech.speak` promise.
+  if (Platform.OS === 'android') {
+    return undefined;
+  }
   if (language in cachedVoiceId) {
     return cachedVoiceId[language] ?? undefined;
   }
@@ -20,6 +36,10 @@ async function resolveVoiceIdentifier(language: VoiceLanguage): Promise<string |
 
   try {
     const voices = await Speech.getAvailableVoicesAsync();
+    if (!Array.isArray(voices)) {
+      cachedVoiceId[language] = null;
+      return undefined;
+    }
     const preferredTags =
       language === 'tl'
         ? ['fil-ph', 'tl-ph', 'fil', 'tl', 'en-ph']
@@ -33,11 +53,19 @@ async function resolveVoiceIdentifier(language: VoiceLanguage): Promise<string |
       }
     }
   } catch {
-    // Some browsers/devices throw before voices hydrate; fall back to BCP-47 language tag
+    // Some browsers/devices throw before voices hydrate; fall back to language tag
   }
 
   cachedVoiceId[language] = null;
   return undefined;
+}
+
+async function safeStopSpeech(): Promise<void> {
+  try {
+    await Speech.stop();
+  } catch {
+    // Ignore when TTS engine is not bound yet or unavailable
+  }
 }
 
 export interface SpeakGuidanceOptions {
@@ -50,7 +78,7 @@ export interface SpeakGuidanceOptions {
  * Speaks a turn-by-turn guidance cue using `expo-speech`.
  * - Respects mute (`enabled === false`)
  * - Interrupts stale speech before urgent cues (`urgent: true`)
- * - Safe no-op on Web browsers without `speechSynthesis`
+ * - Safe no-op on Web browsers without `speechSynthesis` and degrades silently if Android TTS is unbound
  */
 export async function speakGuidance(
   text: string,
@@ -62,34 +90,50 @@ export async function speakGuidance(
   }
 
   try {
-    if (options.urgent) {
-      await Speech.stop();
-    } else {
-      const speaking = await Speech.isSpeakingAsync();
-      if (speaking) {
-        await Speech.stop();
+    if (hasSpoken) {
+      if (options.urgent) {
+        await safeStopSpeech();
+      } else {
+        let speaking = false;
+        try {
+          speaking = await Speech.isSpeakingAsync();
+        } catch {
+          speaking = false;
+        }
+        if (speaking) {
+          await safeStopSpeech();
+        }
       }
     }
 
     const voice = await resolveVoiceIdentifier(options.language);
-    const bcp47 = options.language === 'tl' ? 'fil-PH' : 'en-PH';
+    const languageTag = getSpeechLanguageTag(options.language);
 
-    Speech.speak(trimmed, {
-      language: bcp47,
-      voice,
+    const speechOptions: Speech.SpeechOptions = {
+      language: languageTag,
       rate: options.language === 'tl' ? 0.96 : 1.0,
       pitch: 1.0,
-    });
+      onError: () => {},
+    };
+    if (voice) {
+      speechOptions.voice = voice;
+    }
+
+    hasSpoken = true;
+    const maybePromise = Speech.speak(trimmed, speechOptions) as unknown;
+    if (
+      maybePromise != null &&
+      typeof (maybePromise as Promise<unknown>).catch === 'function'
+    ) {
+      void (maybePromise as Promise<unknown>).catch(() => {});
+    }
   } catch {
     // Never crash active navigation if TTS is temporarily busy/unavailable
   }
 }
 
 export async function stopGuidance(): Promise<void> {
-  if (!hasWebSpeechSupport()) return;
-  try {
-    await Speech.stop();
-  } catch {
-    // ignore
-  }
+  if (!hasWebSpeechSupport() || !hasSpoken) return;
+  hasSpoken = false;
+  await safeStopSpeech();
 }

@@ -13,7 +13,17 @@ import { computeCumulativeDistances, projectPointToPolyline } from './polyline6'
 
 const OFF_ROUTE_THRESHOLD_METERS = 35;
 const OFF_ROUTE_REROUTE_MS = 3000;
+const REROUTE_COOLDOWN_MS = 15_000;
 const ARRIVAL_THRESHOLD_METERS = 30;
+
+let lastTriggeredRerouteMs: number | null = null;
+
+/**
+ * Resets the module-level reroute cooldown tracker (useful between tests or navigation sessions).
+ */
+export function resetRerouteCooldown(): void {
+  lastTriggeredRerouteMs = null;
+}
 
 /**
  * Staged voice cue thresholds (checked in descending order, stored in `spokenAlertStage`):
@@ -29,6 +39,7 @@ const STAGE_35M = 1;
 export interface NavigationUpdateResult {
   progress: NavigationProgress;
   offRouteSinceMs: number | null;
+  lastRerouteAtMs?: number | null;
   shouldReroute: boolean;
   hasArrived: boolean;
   speechText?: string;
@@ -70,7 +81,8 @@ export function updateNavigationProgress(
   speedMps: number,
   nowMs: number,
   offRouteSinceMs: number | null,
-  language: VoiceLanguage = 'en'
+  language: VoiceLanguage = 'en',
+  lastRerouteAtMs?: number | null
 ): NavigationUpdateResult {
   const coords = route.coordinates;
   const steps = route.steps;
@@ -80,13 +92,27 @@ export function updateNavigationProgress(
   const safeSpeedMps = Number.isFinite(speedMps) && speedMps >= 0 ? speedMps : 0;
   const isOffRoute = projection.distanceFromRouteMeters > OFF_ROUTE_THRESHOLD_METERS;
 
+  const effectiveLastRerouteMs =
+    lastRerouteAtMs !== undefined ? lastRerouteAtMs : lastTriggeredRerouteMs;
+  const inRerouteCooldown =
+    effectiveLastRerouteMs != null &&
+    nowMs >= effectiveLastRerouteMs &&
+    nowMs - effectiveLastRerouteMs < REROUTE_COOLDOWN_MS;
+
   let nextOffRouteSinceMs: number | null = null;
   let shouldReroute = false;
 
   if (isOffRoute) {
     nextOffRouteSinceMs = offRouteSinceMs ?? nowMs;
-    if (!prevProgress.isRerouting && nowMs - nextOffRouteSinceMs >= OFF_ROUTE_REROUTE_MS) {
+    if (
+      !prevProgress.isRerouting &&
+      !inRerouteCooldown &&
+      nowMs - nextOffRouteSinceMs >= OFF_ROUTE_REROUTE_MS
+    ) {
       shouldReroute = true;
+      if (lastRerouteAtMs === undefined) {
+        lastTriggeredRerouteMs = nowMs;
+      }
     }
   }
 
@@ -190,6 +216,7 @@ export function updateNavigationProgress(
       spokenAlertStage,
     },
     offRouteSinceMs: nextOffRouteSinceMs,
+    lastRerouteAtMs: shouldReroute ? nowMs : effectiveLastRerouteMs,
     shouldReroute,
     hasArrived,
     speechText,
