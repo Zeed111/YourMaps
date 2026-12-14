@@ -39,6 +39,11 @@ eas.json
 # typescript
 *.tsbuildinfo
 
+# python (offline data pipeline)
+__pycache__/
+*.py[cod]
+*$py.class
+
 example
 
 # generated native & gradle build artifacts
