@@ -1,8 +1,10 @@
 package expo.modules.yourmapsnative
 
 import android.net.Uri
+import com.valhalla.valhalla.Valhalla
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -11,7 +13,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
-import java.lang.reflect.Method
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
@@ -32,7 +33,7 @@ class YourMapsNativeModule : Module() {
 
   private val routerLock = Any()
   private var activeConfigPath: String? = null
-  private var valhallaBridge: ValhallaAndroidBridge? = null
+  private var valhallaEngine: Valhalla? = null
 
   override fun definition() = ModuleDefinition {
     Name("YourMapsNative")
@@ -40,7 +41,12 @@ class YourMapsNativeModule : Module() {
     Events("onDecompressProgress")
 
     Function("isAvailable") {
-      ValhallaAndroidBridge.isLibraryPresent()
+      try {
+        Class.forName(Valhalla::class.java.name)
+        true
+      } catch (_: Throwable) {
+        false
+      }
     }
 
     AsyncFunction("initRouter") { tarPath: String ->
@@ -50,8 +56,9 @@ class YourMapsNativeModule : Module() {
       }
       synchronized(routerLock) {
         val configFile = writeValhallaConfig(tarFile)
-        val bridge = ValhallaAndroidBridge.create(configFile.absolutePath)
-        valhallaBridge = bridge
+        valhallaEngine?.close()
+        valhallaEngine = null
+        valhallaEngine = Valhalla(configFile.absolutePath)
         activeConfigPath = configFile.absolutePath
         true
       }
@@ -59,24 +66,24 @@ class YourMapsNativeModule : Module() {
 
     AsyncFunction("route") { requestJson: String ->
       synchronized(routerLock) {
-        val bridge = valhallaBridge
+        val engine = valhallaEngine
           ?: throw IllegalStateException("Valhalla router is not initialized. Call initRouter(tarPath) first.")
-        bridge.route(requestJson)
+        engine.routeRaw(requestJson)
       }
     }
 
     AsyncFunction("traceRoute") { requestJson: String ->
       synchronized(routerLock) {
-        val bridge = valhallaBridge
+        val engine = valhallaEngine
           ?: throw IllegalStateException("Valhalla router is not initialized. Call initRouter(tarPath) first.")
-        bridge.traceRoute(requestJson)
+        engine.traceRouteRaw(requestJson)
       }
     }
 
     AsyncFunction("disposeRouter") {
       synchronized(routerLock) {
-        valhallaBridge?.close()
-        valhallaBridge = null
+        valhallaEngine?.close()
+        valhallaEngine = null
         activeConfigPath = null
       }
     }
@@ -236,8 +243,8 @@ class YourMapsNativeModule : Module() {
 
     OnDestroy {
       synchronized(routerLock) {
-        valhallaBridge?.close()
-        valhallaBridge = null
+        valhallaEngine?.close()
+        valhallaEngine = null
         activeConfigPath = null
       }
     }
@@ -276,52 +283,135 @@ class YourMapsNativeModule : Module() {
   }
 
   /**
-   * Generates a lightweight, mobile-safe Valhalla JSON config pointing `mjolnir.tile_extract`
-   * to the downloaded `valhalla_tiles.tar` and capping tile cache memory for 4-6 GB Android devices.
+   * Generates a complete, mobile-safe Valhalla JSON config based on `valhalla-mobile`'s
+   * bundled `default.json`, pointing `mjolnir.tile_extract` to the local `valhalla_tiles.tar`
+   * and stripping non-existent `/data/valhalla` paths so `tyr::actor_t` initializes cleanly.
    */
   private fun writeValhallaConfig(tarFile: File): File {
     val configFile = File(tarFile.parentFile, "valhalla.json")
-    val mjolnir = JSONObject().apply {
-      put("tile_extract", tarFile.absolutePath)
-      put("max_cache_size", 100_000_000) // ~100 MB mmap tile cache cap
-      put("logging", JSONObject().apply {
-        put("type", "std_out")
-        put("color", false)
-      })
+    val defaultJsonText = javaClass.getResourceAsStream("/com/valhalla/valhalla/default.json")
+      ?.bufferedReader(Charsets.UTF_8)
+      ?.use { it.readText() }
+
+    val root = if (!defaultJsonText.isNullOrBlank()) {
+      JSONObject(defaultJsonText)
+    } else {
+      buildFallbackValhallaConfig()
     }
-    val loki = JSONObject().apply {
+
+    val logging = (root.optJSONObject("logging") ?: JSONObject()).apply {
+      put("type", "std_out")
+      put("color", false)
+      remove("file_name")
+    }
+    root.put("logging", logging)
+
+    val mjolnir = (root.optJSONObject("mjolnir") ?: JSONObject()).apply {
+      put("tile_extract", tarFile.absolutePath)
+      put("max_cache_size", 100_000_000) // ~100 MB mmap tile cache cap for 4-6 GB Android devices
+      remove("tile_dir")
+      remove("traffic_extract")
+      remove("admin")
+      remove("landmarks")
+      remove("timezone")
+      remove("transit_dir")
+      remove("transit_feeds_dir")
+    }
+    root.put("mjolnir", mjolnir)
+    root.remove("additional_data")
+
+    val loki = (root.optJSONObject("loki") ?: JSONObject()).apply {
       put("use_connectivity", true)
-      put("actions", org.json.JSONArray(listOf("route", "trace_route", "trace_attributes", "height", "sources_to_targets")))
-      put("service_defaults", JSONObject().apply {
+      put(
+        "actions",
+        JSONArray(listOf("locate", "route", "height", "sources_to_targets", "trace_route", "trace_attributes"))
+      )
+      val defaults = (optJSONObject("service_defaults") ?: JSONObject()).apply {
         put("radius", 50)
         put("minimum_reachability", 50)
         put("search_cutoff", 35000)
         put("node_snap_tolerance", 5)
         put("street_side_tolerance", 5)
         put("street_side_max_distance", 1000)
-      })
+        put("heading_tolerance", 60)
+      }
+      put("service_defaults", defaults)
     }
-    val thor = JSONObject().apply {
-      put("max_reserved_labels_count_astar", 2_000_000)
-      put("max_reserved_labels_count_bidir_astar", 1_000_000)
-      put("logging", JSONObject().apply { put("type", "std_out") })
+    root.put("loki", loki)
+
+    if (!root.has("odin")) {
+      root.put(
+        "odin",
+        JSONObject().apply {
+          put(
+            "markup_formatter",
+            JSONObject().apply {
+              put("markup_enabled", false)
+            }
+          )
+        }
+      )
     }
-    val meili = JSONObject().apply {
-      put("default", JSONObject().apply {
-        put("sigma_z", 4.07)
-        put("gps_accuracy", 5.0)
-        put("search_radius", 50.0)
-        put("turn_penalty_factor", 200.0)
-      })
+
+    if (!root.has("service_limits")) {
+      root.put("service_limits", buildDefaultServiceLimits())
     }
-    val root = JSONObject().apply {
-      put("mjolnir", mjolnir)
-      put("loki", loki)
-      put("thor", thor)
-      put("meili", meili)
-    }
+
     configFile.writeText(root.toString(2))
     return configFile
+  }
+
+  private fun buildFallbackValhallaConfig(): JSONObject {
+    return JSONObject().apply {
+      put(
+        "thor",
+        JSONObject().apply {
+          put("max_reserved_labels_count_astar", 2_000_000)
+          put("max_reserved_labels_count_bidir_astar", 1_000_000)
+        }
+      )
+      put(
+        "odin",
+        JSONObject().apply {
+          put("markup_formatter", JSONObject().apply { put("markup_enabled", false) })
+        }
+      )
+      put(
+        "meili",
+        JSONObject().apply {
+          put(
+            "default",
+            JSONObject().apply {
+              put("sigma_z", 4.07)
+              put("gps_accuracy", 5.0)
+              put("search_radius", 50.0)
+              put("turn_penalty_factor", 200.0)
+            }
+          )
+        }
+      )
+      put("service_limits", buildDefaultServiceLimits())
+    }
+  }
+
+  private fun buildDefaultServiceLimits(): JSONObject {
+    fun modeLimits(maxDist: Double, maxLocs: Int) = JSONObject().apply {
+      put("max_distance", maxDist)
+      put("max_locations", maxLocs)
+      put("max_matrix_distance", 200_000.0)
+      put("max_matrix_location_pairs", 2500)
+    }
+    return JSONObject().apply {
+      put("auto", modeLimits(5_000_000.0, 20))
+      put("pedestrian", modeLimits(250_000.0, 50))
+      put("motor_scooter", modeLimits(500_000.0, 50))
+      put("motorcycle", modeLimits(500_000.0, 50))
+      put("bicycle", modeLimits(500_000.0, 50))
+      put("max_alternates", 2)
+      put("max_radius", 200)
+      put("max_reachability", 100)
+      put("allow_hard_exclusions", false)
+    }
   }
 
   private class CountingInputStream(input: InputStream) : FilterInputStream(input) {
@@ -338,121 +428,6 @@ class YourMapsNativeModule : Module() {
       val count = super.read(b, off, len)
       if (count > 0) bytesRead += count
       return count
-    }
-  }
-
-  /**
-   * Thin runtime bridge over `io.github.rallista:valhalla-mobile:0.6.4` JNI classes
-   * (`com.valhalla.valhalla.ValhallaKotlin` / `ValhallaActor`).
-   * Keeps the Gradle build resilient across 0.6.x minor signature updates while invoking
-   * the compiled native C++ `libvalhalla` engine directly on-device.
-   */
-  private class ValhallaAndroidBridge private constructor(
-    private val configPath: String,
-    private val targetInstance: Any?,
-    private val routeMethod: Method,
-    private val traceRouteMethod: Method?
-  ) {
-    fun route(requestJson: String): String {
-      return invokeValhallaMethod(routeMethod, requestJson)
-    }
-
-    fun traceRoute(requestJson: String): String {
-      val method = traceRouteMethod
-        ?: throw UnsupportedOperationException("traceRoute is not exposed by the installed valhalla-mobile JNI class.")
-      return invokeValhallaMethod(method, requestJson)
-    }
-
-    fun close() {
-      // ValhallaKotlin manages native actor lifecycle per configPath; clear reference.
-    }
-
-    private fun invokeValhallaMethod(method: Method, requestJson: String): String {
-      val result = when (method.parameterCount) {
-        1 -> method.invoke(targetInstance, requestJson)
-        2 -> method.invoke(targetInstance, requestJson, configPath)
-        else -> throw IllegalStateException("Unexpected Valhalla JNI method signature: ${method.name}")
-      }
-      return result?.toString()
-        ?: throw IllegalStateException("Valhalla returned null response for ${method.name}")
-    }
-
-    companion object {
-      private val CANDIDATE_CLASSES = listOf(
-        "com.valhalla.valhalla.ValhallaKotlin",
-        "com.valhalla.valhalla.ValhallaActor",
-        "com.valhalla.valhalla.Valhalla"
-      )
-
-      fun isLibraryPresent(): Boolean {
-        return findValhallaClass() != null
-      }
-
-      private fun findValhallaClass(): Class<*>? {
-        for (name in CANDIDATE_CLASSES) {
-          try {
-            return Class.forName(name)
-          } catch (_: ClassNotFoundException) {
-            // Try next candidate
-          }
-        }
-        return null
-      }
-
-      fun create(configPath: String): ValhallaAndroidBridge {
-        val clazz = findValhallaClass()
-          ?: throw IllegalStateException(
-            "io.github.rallista:valhalla-mobile is not linked in this Android build."
-          )
-
-        // Instantiate either with (String configPath) or no-arg constructor (or object INSTANCE)
-        val instance: Any? = try {
-          clazz.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
-        } catch (_: Throwable) {
-          try {
-            clazz.getConstructor(String::class.java).newInstance(configPath)
-          } catch (_: Throwable) {
-            try {
-              clazz.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
-            } catch (_: Throwable) {
-              null
-            }
-          }
-        }
-
-        val routeMethod = findStringMethod(clazz, listOf("route", "rawRoute"))
-          ?: throw IllegalStateException("Could not resolve route() JNI method on ${clazz.name}")
-        val traceMethod = findStringMethod(clazz, listOf("traceRoute", "trace_route", "rawTraceRoute"))
-
-        return ValhallaAndroidBridge(configPath, instance, routeMethod, traceMethod)
-      }
-
-      private fun findStringMethod(clazz: Class<*>, names: List<String>): Method? {
-        val methods = clazz.methods + clazz.declaredMethods
-        for (name in names) {
-          // Prefer (String, String) -> String (requestJson, configPath), then (String) -> String
-          val twoArg = methods.firstOrNull { m ->
-            m.name == name &&
-              m.parameterTypes.size == 2 &&
-              m.parameterTypes[0] == String::class.java &&
-              m.parameterTypes[1] == String::class.java
-          }
-          if (twoArg != null) {
-            twoArg.isAccessible = true
-            return twoArg
-          }
-          val oneArg = methods.firstOrNull { m ->
-            m.name == name &&
-              m.parameterTypes.size == 1 &&
-              m.parameterTypes[0] == String::class.java
-          }
-          if (oneArg != null) {
-            oneArg.isAccessible = true
-            return oneArg
-          }
-        }
-        return null
-      }
     }
   }
 }

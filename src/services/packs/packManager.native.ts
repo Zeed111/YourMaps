@@ -13,6 +13,7 @@ import {
   PACK_MANIFEST_URL,
 } from '@/constants/config';
 import { normalizeFileUri } from '@/services/map-assets';
+import { resetRouterInstance } from '@/services/routing';
 import {
   getKvItem,
   KV_PACK_PAUSE_KEY,
@@ -372,6 +373,9 @@ export async function downloadPacks(manifestInput?: PackManifest): Promise<PackP
 
       // Stream-extract compressed archives (.gz) using native 64 KB buffer & immediately delete archive
       if (artifact.compressed) {
+        if (artifact.id === 'valhalla') {
+          await resetRouterInstance().catch(() => {});
+        }
         emit({
           status: 'extracting',
           currentArtifact: artifact.id,
@@ -493,6 +497,7 @@ export async function cancelDownload(): Promise<PackProgressState> {
 
 export async function deletePacks(): Promise<PackProgressState> {
   await cancelDownload();
+  await resetRouterInstance().catch(() => {});
   const packsDir = getPacksDirectory();
   if (packsDir.exists) {
     packsDir.delete();

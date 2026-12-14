@@ -74,6 +74,8 @@ interface RawValhallaResponse {
   alternates?: { trip?: RawValhallaTrip }[];
   error?: string;
   error_code?: number;
+  code?: string;
+  message?: string;
 }
 
 export interface StraightLinePreview {
@@ -267,6 +269,9 @@ export function parseValhallaResponse(
   if (data.error) {
     throw new Error(data.error);
   }
+  if (data.message && !data.trip) {
+    throw new Error(data.code ? `${data.code}: ${data.message}` : data.message);
+  }
 
   const routes: ComputedRoute[] = [];
   if (data.trip) {
@@ -357,7 +362,10 @@ export async function computeOfflineRoute(
     return { ok: true, routes };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unable to compute offline route.';
-    const isNoPath = /no path|could not be found|unreachable|no route/i.test(message);
+    const isNoPath =
+      /no path|could not be found|unreachable|no route|no_?segment|impossible route|could not snap/i.test(
+        message
+      );
     return {
       ok: false,
       reason: isNoPath ? 'no_route' : 'error',
