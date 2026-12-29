@@ -14,6 +14,15 @@ export type MapThemePreference = 'auto' | 'light' | 'dark';
 
 export type ResolvedMapTheme = 'light' | 'dark';
 
+export type TrafficStatus =
+  | 'disabled'
+  | 'unconfigured'
+  | 'connecting'
+  | 'live'
+  | 'zoom_in'
+  | 'offline'
+  | 'rate_limited';
+
 /** Voice navigation language: English (`en`) or Tagalog/Taglish (`tl`). */
 export type VoiceLanguage = 'en' | 'tl';
 
@@ -242,6 +251,7 @@ export interface CameraViewport {
 export interface UserPreferences {
   themePreference: MapThemePreference;
   buildings3D: boolean;
+  trafficEnabled: boolean;
   voiceEnabled: boolean;
   voiceLanguage: VoiceLanguage;
   defaultTravelMode: TravelMode;

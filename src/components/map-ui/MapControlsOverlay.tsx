@@ -13,11 +13,13 @@ import Animated, {
   useAnimatedStyle,
 } from 'react-native-reanimated';
 
+import { TRAFFIC_COLORS } from '@/services/map/trafficStyle';
 import type {
   CameraMode,
   MapThemePreference,
   ResolvedMapTheme,
   SheetMode,
+  TrafficStatus,
 } from '@/types/map';
 
 import { FloatingSurface } from './FloatingSurface';
@@ -28,11 +30,15 @@ export interface MapControlsOverlayProps {
   themePreference: MapThemePreference;
   cameraMode: CameraMode;
   buildings3D: boolean;
+  trafficEnabled: boolean;
+  trafficStatus: TrafficStatus;
   bearing: number;
   sheetMode: SheetMode;
   sheetVisibleHeight: SharedValue<number>;
   onResetNorth: () => void;
   onToggle3D: () => void;
+  onToggleTraffic: () => void;
+  onRetryTraffic?: () => void;
   onCycleTheme: () => void;
   onPressRecenter: () => void;
 }
@@ -42,11 +48,15 @@ export function MapControlsOverlay({
   themePreference,
   cameraMode,
   buildings3D,
+  trafficEnabled,
+  trafficStatus,
   bearing,
   sheetMode,
   sheetVisibleHeight,
   onResetNorth,
   onToggle3D,
+  onToggleTraffic,
+  onRetryTraffic,
   onCycleTheme,
   onPressRecenter,
 }: MapControlsOverlayProps) {
@@ -101,21 +111,81 @@ export function MapControlsOverlay({
         ? ({ ios: 'location.fill', android: 'my_location', web: 'my_location' } as const)
         : ({ ios: 'location', android: 'my_location', web: 'my_location' } as const);
 
+  const trafficPalette = TRAFFIC_COLORS[theme];
+  const showTrafficAttribution = trafficEnabled && trafficStatus === 'live';
+  const trafficStatusMessage =
+    trafficStatus === 'zoom_in'
+      ? 'Zoom in for live traffic'
+      : trafficStatus === 'connecting'
+        ? 'Loading live traffic…'
+        : trafficStatus === 'offline'
+          ? 'Offline · Live traffic paused'
+          : trafficStatus === 'rate_limited'
+            ? 'Traffic busy · Retrying soon'
+            : trafficStatus === 'unconfigured'
+              ? 'Traffic proxy not configured'
+              : null;
+
+  const isTrafficRetryable =
+    trafficStatus === 'offline' || trafficStatus === 'rate_limited';
+
   return (
     <View style={styles.root} pointerEvents="box-none">
       <Animated.View style={[styles.floatingRow, animatedControlsStyle]} pointerEvents="box-none">
-        {/* Bottom-left subtle OSM / Protomaps attribution */}
-        <View
-          style={[
-            styles.attributionPill,
-            {
-              backgroundColor:
-                theme === 'dark' ? 'rgba(24,26,31,0.72)' : 'rgba(255,255,255,0.78)',
-            },
-          ]}>
-          <Text style={[styles.attributionText, { color: palette.textSecondary }]}>
-            © OSM · Protomaps · MapLibre
-          </Text>
+        {/* Bottom-left traffic legend/status + subtle OSM / Protomaps attribution */}
+        <View style={styles.leftStack} pointerEvents="box-none">
+          {trafficEnabled && trafficStatus === 'live' ? (
+            <FloatingSurface theme={theme} disableGlass style={styles.trafficLegendPill}>
+              <View style={[styles.statusDot, { backgroundColor: trafficPalette.free }]} />
+              <Text style={[styles.legendLabel, { color: palette.textSecondary }]}>Fast</Text>
+              <View style={styles.legendBars}>
+                <View style={[styles.legendBar, { backgroundColor: trafficPalette.free }]} />
+                <View style={[styles.legendBar, { backgroundColor: trafficPalette.moderate }]} />
+                <View style={[styles.legendBar, { backgroundColor: trafficPalette.heavy }]} />
+                <View style={[styles.legendBar, { backgroundColor: trafficPalette.severe }]} />
+              </View>
+              <Text style={[styles.legendLabel, { color: palette.textSecondary }]}>Slow</Text>
+            </FloatingSurface>
+          ) : trafficEnabled && trafficStatusMessage ? (
+            <Pressable
+              disabled={!isTrafficRetryable || !onRetryTraffic}
+              onPress={onRetryTraffic}
+              accessibilityRole={isTrafficRetryable ? 'button' : 'text'}
+              accessibilityLabel={trafficStatusMessage}
+              style={({ pressed }) => [pressed && isTrafficRetryable && styles.pressed]}>
+              <FloatingSurface theme={theme} disableGlass style={styles.trafficStatusPill}>
+                <View
+                  style={[
+                    styles.statusDot,
+                    {
+                      backgroundColor:
+                        trafficStatus === 'offline' || trafficStatus === 'rate_limited'
+                          ? palette.warning
+                          : palette.accent,
+                    },
+                  ]}
+                />
+                <Text style={[styles.trafficStatusText, { color: palette.text }]}>
+                  {trafficStatusMessage}
+                </Text>
+              </FloatingSurface>
+            </Pressable>
+          ) : null}
+
+          <View
+            style={[
+              styles.attributionPill,
+              {
+                backgroundColor:
+                  theme === 'dark' ? 'rgba(24,26,31,0.72)' : 'rgba(255,255,255,0.78)',
+              },
+            ]}>
+            <Text style={[styles.attributionText, { color: palette.textSecondary }]}>
+              {showTrafficAttribution
+                ? '© OSM · Protomaps · MapLibre · TomTom'
+                : '© OSM · Protomaps · MapLibre'}
+            </Text>
+          </View>
         </View>
 
         {/* Right-side vertical FAB stack */}
@@ -145,6 +215,30 @@ export function MapControlsOverlay({
             style={({ pressed }) => [pressed && styles.pressed]}>
             <FloatingSurface theme={theme} disableGlass style={styles.fab}>
               <SymbolView name={themeIcon} size={20} tintColor={palette.text} />
+            </FloatingSurface>
+          </Pressable>
+
+          <Pressable
+            onPress={onToggleTraffic}
+            accessibilityRole="button"
+            accessibilityState={{ selected: trafficEnabled }}
+            accessibilityLabel={trafficEnabled ? 'Hide live traffic' : 'Show live traffic'}
+            style={({ pressed }) => [pressed && styles.pressed]}>
+            <FloatingSurface
+              theme={theme}
+              disableGlass
+              style={[
+                styles.fab,
+                trafficEnabled && {
+                  backgroundColor: palette.accent,
+                  borderColor: palette.accent,
+                },
+              ]}>
+              <SymbolView
+                name={{ ios: 'car.2.fill', android: 'traffic', web: 'traffic' }}
+                size={20}
+                tintColor={trafficEnabled ? palette.accentText : palette.text}
+              />
             </FloatingSurface>
           </Pressable>
 
@@ -212,6 +306,50 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
+  },
+  leftStack: {
+    alignItems: 'flex-start',
+    gap: 6,
+    maxWidth: '72%',
+  },
+  trafficLegendPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
+  trafficStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  legendBars: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  legendBar: {
+    width: 14,
+    height: 5,
+    borderRadius: 2.5,
+  },
+  legendLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  trafficStatusText: {
+    fontSize: 11,
+    fontWeight: '600',
   },
   attributionPill: {
     paddingHorizontal: 8,

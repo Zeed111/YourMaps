@@ -23,8 +23,9 @@ import {
   RoutePreviewSheet,
 } from '@/components/map-ui';
 import { MapBottomSheet } from '@/components/sheet';
-import { PH_CAMERA } from '@/constants/config';
+import { PH_CAMERA, TRAFFIC_CONFIG } from '@/constants/config';
 import { useResolvedMapTheme } from '@/hooks/use-resolved-map-theme';
+import { useTrafficFeed } from '@/hooks/use-traffic-feed';
 import { useUserLocation } from '@/hooks/use-user-location';
 import { bootstrapMapAssets, type MapAssetsPaths } from '@/services/map-assets';
 import {
@@ -173,6 +174,7 @@ export default function MapScreen() {
     cameraMode,
     themePreference,
     buildings3D,
+    trafficEnabled,
     voiceEnabled,
     voiceLanguage,
     selectedPlace,
@@ -195,6 +197,7 @@ export default function MapScreen() {
       cameraMode: state.cameraMode,
       themePreference: state.themePreference,
       buildings3D: state.buildings3D,
+      trafficEnabled: state.trafficEnabled,
       voiceEnabled: state.voiceEnabled,
       voiceLanguage: state.voiceLanguage,
       selectedPlace: state.selectedPlace,
@@ -216,6 +219,11 @@ export default function MapScreen() {
   const isNavigating = sheetMode === 'navigating';
   const trackingMode = isNavigating ? 'navigation' : 'active';
   const location = useUserLocation(trackingMode);
+
+  const isTrafficZoomedIn = useMapStore(
+    (state) => (state.viewport?.zoom ?? PH_CAMERA.metroManilaZoom) >= TRAFFIC_CONFIG.minZoom
+  );
+  const trafficFeed = useTrafficFeed(trafficEnabled, isTrafficZoomedIn);
 
   const basemapPath = packState.installedPaths.basemap ?? null;
   const searchDbPath = packState.installedPaths.search;
@@ -853,6 +861,16 @@ export default function MapScreen() {
     });
   }
 
+  function handleToggleTraffic() {
+    const store = useMapStore.getState();
+    const next = !store.trafficEnabled;
+    store.setTrafficEnabled(next);
+    persistPrefs({ trafficEnabled: next });
+    if (Platform.OS !== 'web') {
+      void Haptics.selectionAsync().catch(() => {});
+    }
+  }
+
   function handleToggleVoice() {
     const store = useMapStore.getState();
     const next = !store.voiceEnabled;
@@ -913,6 +931,8 @@ export default function MapScreen() {
           mapRef={mapRef}
           theme={theme}
           buildings3D={buildings3D}
+          trafficTileUrl={trafficFeed.activeTileUrl}
+          trafficSessionKey={trafficFeed.sessionKey}
           pmtilesSource={basemapPath}
           localPmtilesFile={localPmtilesFile}
           assets={assets}
@@ -960,10 +980,14 @@ export default function MapScreen() {
         themePreference={themePreference}
         cameraMode={cameraMode}
         buildings3D={buildings3D}
+        trafficEnabled={trafficEnabled}
+        trafficStatus={trafficFeed.status}
         sheetMode={sheetMode}
         sheetVisibleHeight={sheetVisibleHeight}
         onResetNorth={() => mapRef.current?.resetNorth()}
         onToggle3D={handleToggle3D}
+        onToggleTraffic={handleToggleTraffic}
+        onRetryTraffic={trafficFeed.retry}
         onCycleTheme={handleCycleTheme}
         onPressRecenter={handleRecenter}
       />

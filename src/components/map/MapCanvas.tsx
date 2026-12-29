@@ -4,6 +4,7 @@ import {
   Layer,
   LogManager,
   Map,
+  VectorSource,
   type CameraRef,
   type MapRef,
   type PressEvent,
@@ -22,12 +23,13 @@ import React, {
 import { StyleSheet, View, type NativeSyntheticEvent } from 'react-native';
 import type { FeatureCollection, LineString, Point, Polygon } from 'geojson';
 
-import { PH_CAMERA } from '@/constants/config';
+import { PH_CAMERA, TRAFFIC_CONFIG } from '@/constants/config';
 import {
   type CameraFollowSnapshot,
   shouldUpdateFollowCamera,
 } from '@/services/location/locationStabilizer';
-import { buildProtomapsStyle } from '@/services/map/protomapsStyle';
+import { BUILDINGS_3D_LAYER_ID, buildProtomapsStyle } from '@/services/map/protomapsStyle';
+import { TRAFFIC_SOURCE_ID, createTrafficLayers } from '@/services/map/trafficStyle';
 import type { BoundingBox, LngLat, PlaceResult, ResolvedMapTheme } from '@/types/map';
 
 import {
@@ -48,8 +50,12 @@ import {
 
 // Offline map assets intentionally subset Noto Sans glyphs to Latin + PH symbols
 // (0-1023, 8192-8703) to keep bundle size small. Suppress expected missing-range logs
-// when an OSM label contains an occasional Cyrillic/CJK/Arabic character.
-LogManager.onLog((event) => event.message.includes('Failed to load glyph range'));
+// and transient offline traffic tile errors when cellular drops mid-drive.
+LogManager.onLog(
+  (event) =>
+    event.message.includes('Failed to load glyph range') ||
+    event.message.includes('/v1/flow/')
+);
 
 const FOLLOW_EASE_DURATION_MS = 240;
 
@@ -159,6 +165,49 @@ const USER_LOCATION_DOT_PAINT = {
   'circle-stroke-color': '#FFFFFF',
   'circle-stroke-width': 2.8,
 };
+
+const TrafficFlowOverlay = memo(function TrafficFlowOverlay({
+  tileUrl,
+  sessionKey,
+  theme,
+  beforeId,
+}: {
+  tileUrl: string;
+  sessionKey: number;
+  theme: ResolvedMapTheme;
+  beforeId?: string;
+}) {
+  const sourceId = `${TRAFFIC_SOURCE_ID}-${sessionKey}`;
+  const trafficLayers = useMemo(
+    () => createTrafficLayers(theme, sourceId, String(sessionKey)),
+    [theme, sourceId, sessionKey]
+  );
+  const tiles = useMemo(() => [tileUrl], [tileUrl]);
+
+  return (
+    <VectorSource
+      key={sourceId}
+      id={sourceId}
+      tiles={tiles}
+      minzoom={TRAFFIC_CONFIG.minZoom}
+      maxzoom={TRAFFIC_CONFIG.maxZoom}
+    >
+      {trafficLayers.map((layer) => (
+        <Layer
+          key={layer.id}
+          id={layer.id}
+          type="line"
+          source-layer={layer['source-layer']}
+          minzoom={layer.minzoom}
+          filter={layer.filter}
+          layout={layer.layout}
+          paint={layer.paint}
+          beforeId={beforeId}
+        />
+      ))}
+    </VectorSource>
+  );
+});
 
 const AltRoutesOverlay = memo(function AltRoutesOverlay({
   data,
@@ -302,6 +351,8 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     styleObject,
     theme,
     buildings3D,
+    trafficTileUrl,
+    trafficSessionKey = 0,
     pmtilesSource,
     assets,
     cameraMode,
@@ -663,6 +714,16 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
           maxZoom={19}
           maxBounds={MAX_BOUNDS}
         />
+
+        {/* Live traffic road congestion overlay (below 3D buildings, labels, and route polylines) */}
+        {trafficTileUrl ? (
+          <TrafficFlowOverlay
+            tileUrl={trafficTileUrl}
+            sessionKey={trafficSessionKey}
+            theme={theme}
+            beforeId={pmtilesSource ? BUILDINGS_3D_LAYER_ID : undefined}
+          />
+        ) : null}
 
         {/* Alternative routes (tappable to switch active route) */}
         <AltRoutesOverlay

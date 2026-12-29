@@ -3,6 +3,7 @@ import type { UserPreferences } from '@/types/map';
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   themePreference: 'auto',
   buildings3D: false,
+  trafficEnabled: false,
   voiceEnabled: true,
   voiceLanguage: 'en',
   defaultTravelMode: 'car',

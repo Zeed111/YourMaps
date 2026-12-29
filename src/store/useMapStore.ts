@@ -43,6 +43,7 @@ export interface MapStoreState {
   cameraMode: CameraMode;
   themePreference: MapThemePreference;
   buildings3D: boolean;
+  trafficEnabled: boolean;
   viewport: CameraViewport | null;
 
   // Voice & navigation settings
@@ -80,6 +81,7 @@ export interface MapStoreState {
   setViewport: (viewport: CameraViewport) => void;
   setThemePreference: (pref: MapThemePreference) => void;
   setBuildings3D: (enabled: boolean) => void;
+  setTrafficEnabled: (enabled: boolean) => void;
   setVoiceEnabled: (enabled: boolean) => void;
   setVoiceLanguage: (lang: VoiceLanguage) => void;
   setUserLocation: (location: UserLocation | null) => void;
@@ -119,6 +121,7 @@ export const useMapStore = create<MapStoreState>()((set) => ({
   cameraMode: 'free',
   themePreference: 'auto',
   buildings3D: false,
+  trafficEnabled: false,
   viewport: null,
 
   voiceEnabled: true,
@@ -169,6 +172,8 @@ export const useMapStore = create<MapStoreState>()((set) => ({
   setThemePreference: (themePreference) => set({ themePreference }),
 
   setBuildings3D: (buildings3D) => set({ buildings3D }),
+
+  setTrafficEnabled: (trafficEnabled) => set({ trafficEnabled }),
 
   setVoiceEnabled: (voiceEnabled) => set({ voiceEnabled }),
 
@@ -286,6 +291,7 @@ export const useMapStore = create<MapStoreState>()((set) => ({
     set((state) => ({
       themePreference: prefs.themePreference ?? state.themePreference,
       buildings3D: prefs.buildings3D ?? state.buildings3D,
+      trafficEnabled: prefs.trafficEnabled ?? state.trafficEnabled,
       voiceEnabled: prefs.voiceEnabled ?? state.voiceEnabled,
       voiceLanguage: prefs.voiceLanguage ?? state.voiceLanguage,
       routeOptions: {

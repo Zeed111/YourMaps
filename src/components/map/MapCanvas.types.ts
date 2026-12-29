@@ -51,6 +51,10 @@ export interface MapCanvasProps {
   styleObject?: StyleSpecification;
   theme: ResolvedMapTheme;
   buildings3D: boolean;
+  /** Live traffic vector tile URL template (`null` when disabled, offline, or unconfigured). */
+  trafficTileUrl?: string | null;
+  /** Monotonic key incremented only on reconnect / long sleep resume to flush failed tile slots. */
+  trafficSessionKey?: number;
   /** Local `.pmtiles` file path (native) or HTTP(S) / `pmtiles://` URL (web). */
   pmtilesSource?: string | null;
   /** Optional browser `File` object for offline local `.pmtiles` playback on Web. */

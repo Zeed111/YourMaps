@@ -34,6 +34,8 @@ yarn-error.*
 .env
 .env.*
 !.env.example
+.dev.vars
+.wrangler/
 eas.json
 
 # typescript

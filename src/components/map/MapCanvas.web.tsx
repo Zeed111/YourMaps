@@ -16,12 +16,17 @@ import React, {
 } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { PH_CAMERA } from '@/constants/config';
+import { PH_CAMERA, TRAFFIC_CONFIG } from '@/constants/config';
 import {
   type CameraFollowSnapshot,
   shouldUpdateFollowCamera,
 } from '@/services/location/locationStabilizer';
 import { BUILDINGS_3D_LAYER_ID, buildProtomapsStyle } from '@/services/map/protomapsStyle';
+import {
+  TRAFFIC_LAYER_IDS,
+  TRAFFIC_SOURCE_ID,
+  createTrafficLayers,
+} from '@/services/map/trafficStyle';
 import type { BoundingBox, LngLat, PlaceResult } from '@/types/map';
 
 import {
@@ -67,6 +72,7 @@ function clampPitch(pitch?: number): number | undefined {
 interface OverlaysSnapshot {
   theme: MapCanvasProps['theme'];
   buildings3D: boolean;
+  trafficTileUrl: string | null;
   altRoutes: ReturnType<typeof buildAlternativeRoutesGeoJSON>;
   activeRoute: ReturnType<typeof buildActiveRouteGeoJSON>;
   savedPlaces: ReturnType<typeof buildPlacesGeoJSON>;
@@ -76,7 +82,74 @@ interface OverlaysSnapshot {
   userHeading: ReturnType<typeof buildUserHeadingConeGeoJSON>;
 }
 
-function attachOverlayLayers(map: MapLibreMap, data: OverlaysSnapshot): void {
+const TRAFFIC_LAYER_REMOVAL_ORDER = [
+  TRAFFIC_LAYER_IDS.closure,
+  TRAFFIC_LAYER_IDS.flow,
+  TRAFFIC_LAYER_IDS.casing,
+] as const;
+
+function syncTrafficOverlay(
+  map: MapLibreMap,
+  trafficTileUrl: string | null,
+  theme: MapCanvasProps['theme'],
+  lastTileUrlRef?: { current: string | null }
+): void {
+  if (!trafficTileUrl) {
+    for (const layerId of TRAFFIC_LAYER_REMOVAL_ORDER) {
+      if (map.getLayer(layerId)) {
+        map.removeLayer(layerId);
+      }
+    }
+    if (map.getSource(TRAFFIC_SOURCE_ID)) {
+      map.removeSource(TRAFFIC_SOURCE_ID);
+    }
+    if (lastTileUrlRef) {
+      lastTileUrlRef.current = null;
+    }
+    return;
+  }
+
+  const existingSource = map.getSource(TRAFFIC_SOURCE_ID) as
+    | { setTiles?: (tiles: string[]) => void }
+    | undefined;
+
+  if (!existingSource) {
+    map.addSource(TRAFFIC_SOURCE_ID, {
+      type: 'vector',
+      tiles: [trafficTileUrl],
+      minzoom: TRAFFIC_CONFIG.minZoom,
+      maxzoom: TRAFFIC_CONFIG.maxZoom,
+    });
+  } else if (lastTileUrlRef && lastTileUrlRef.current !== trafficTileUrl) {
+    existingSource.setTiles?.([trafficTileUrl]);
+  }
+
+  if (lastTileUrlRef) {
+    lastTileUrlRef.current = trafficTileUrl;
+  }
+
+  const anchorId = map.getLayer(BUILDINGS_3D_LAYER_ID) ? BUILDINGS_3D_LAYER_ID : undefined;
+  const trafficLayers = createTrafficLayers(theme, TRAFFIC_SOURCE_ID);
+
+  for (const layer of trafficLayers) {
+    if (!map.getLayer(layer.id)) {
+      map.addLayer(layer, anchorId);
+    } else if (layer.paint) {
+      type LinePaintKey = keyof NonNullable<typeof layer.paint>;
+      for (const [prop, val] of Object.entries(layer.paint)) {
+        map.setPaintProperty(layer.id, prop as LinePaintKey, val);
+      }
+    }
+  }
+}
+
+function attachOverlayLayers(
+  map: MapLibreMap,
+  data: OverlaysSnapshot,
+  lastTrafficUrlRef?: { current: string | null }
+): void {
+  syncTrafficOverlay(map, data.trafficTileUrl, data.theme, lastTrafficUrlRef);
+
   const altCasingColor =
     data.theme === 'dark' ? ROUTE_COLORS.altCasingDark : ROUTE_COLORS.altCasingLight;
   const altLineColor =
@@ -239,6 +312,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     styleObject,
     theme,
     buildings3D,
+    trafficTileUrl,
     pmtilesSource,
     localPmtilesFile,
     assets,
@@ -265,6 +339,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   const mapRef = useRef<MapLibreMap | null>(null);
   const styleLoadedRef = useRef(false);
   const lastCameraTargetRef = useRef<CameraFollowSnapshot | null>(null);
+  const lastTrafficUrlRef = useRef<string | null>(null);
 
   // Keep latest callbacks & lookup data in refs so map event listeners never go stale.
   const callbacksRef = useRef({
@@ -334,6 +409,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   const overlaysDataRef = useRef<OverlaysSnapshot>({
     theme,
     buildings3D,
+    trafficTileUrl: trafficTileUrl ?? null,
     altRoutes: buildAlternativeRoutesGeoJSON(routes, activeRouteIndex),
     activeRoute: buildActiveRouteGeoJSON(routes, activeRouteIndex),
     savedPlaces: buildPlacesGeoJSON(savedPlaces),
@@ -346,6 +422,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   overlaysDataRef.current = {
     theme,
     buildings3D,
+    trafficTileUrl: trafficTileUrl ?? null,
     altRoutes: buildAlternativeRoutesGeoJSON(routes, activeRouteIndex),
     activeRoute: buildActiveRouteGeoJSON(routes, activeRouteIndex),
     savedPlaces: buildPlacesGeoJSON(savedPlaces),
@@ -385,7 +462,8 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
 
     map.on('style.load', () => {
       styleLoadedRef.current = true;
-      attachOverlayLayers(map, overlaysDataRef.current);
+      lastTrafficUrlRef.current = null;
+      attachOverlayLayers(map, overlaysDataRef.current, lastTrafficUrlRef);
     });
 
     const handleUserGestureStart = (event: { originalEvent?: unknown }) => {
@@ -555,6 +633,13 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       );
     }
   }, [buildings3D]);
+
+  // Toggle or update live traffic vector tiles imperatively with zero style reload flash.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+    syncTrafficOverlay(map, trafficTileUrl ?? null, theme, lastTrafficUrlRef);
+  }, [trafficTileUrl, theme]);
 
   // Update GeoJSON overlay sources smoothly whenever data changes.
   useEffect(() => {

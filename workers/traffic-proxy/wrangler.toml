@@ -1,0 +1,12 @@
+name = "yourmaps-traffic-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[vars]
+ALLOWED_ORIGINS = "https://yourmaps.com.ph,https://www.yourmaps.com.ph,http://localhost:8081,http://localhost:19006"
+
+# Optional custom domain route (matches packs.yourmaps.com.ph on Cloudflare):
+# routes = [
+#   { pattern = "traffic.yourmaps.com.ph", custom_domain = true }
+# ]

@@ -63,6 +63,11 @@ const ATTRIBUTIONS: { name: string; detail: string; url: string }[] = [
     detail: 'Plus Codes, encoded and decoded fully offline.',
     url: 'https://github.com/google/open-location-code',
   },
+  {
+    name: 'TomTom Traffic',
+    detail: 'Optional live road traffic flow vector overlay when online.',
+    url: 'https://www.tomtom.com',
+  },
 ];
 
 function persist(partial: Partial<UserPreferences>): void {
@@ -75,6 +80,7 @@ export default function SettingsScreen() {
 
   const themePreference = useMapStore((state) => state.themePreference);
   const buildings3D = useMapStore((state) => state.buildings3D);
+  const trafficEnabled = useMapStore((state) => state.trafficEnabled);
   const voiceEnabled = useMapStore((state) => state.voiceEnabled);
   const voiceLanguage = useMapStore((state) => state.voiceLanguage);
   const routeOptions = useMapStore((state) => state.routeOptions);
@@ -108,6 +114,17 @@ export default function SettingsScreen() {
           onChange={(next) => {
             useMapStore.getState().setBuildings3D(next);
             persist({ buildings3D: next });
+          }}
+        />
+
+        <SwitchRow
+          palette={palette}
+          title="Real-time traffic"
+          hint="Color-code roads by live traffic congestion when online (uses mobile data)."
+          value={trafficEnabled}
+          onChange={(next) => {
+            useMapStore.getState().setTrafficEnabled(next);
+            persist({ trafficEnabled: next });
           }}
         />
       </Section>

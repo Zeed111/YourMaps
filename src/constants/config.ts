@@ -51,3 +51,13 @@ export const PACK_DIRS = {
   packs: 'packs',
   mapAssets: 'map-assets',
 } as const;
+
+export const TRAFFIC_CONFIG = {
+  /** Public edge-proxy vector tile template (`{z}`, `{x}`, `{y}`). Empty when unconfigured. */
+  tileUrlTemplate: process.env.EXPO_PUBLIC_TRAFFIC_TILE_URL?.trim() || '',
+  minZoom: 10,
+  maxZoom: 18,
+  refreshIntervalMs: 90_000,
+  probeTimeoutMs: 4_500,
+  attribution: '© TomTom Traffic',
+} as const;
